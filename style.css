@@ -1358,7 +1358,7 @@ body.is-busy .next-stop {
         position: fixed;
         inset: 0;
         width: 100%;
-        height: var(--app-height, auto);
+        height: auto;
         flex-direction: column-reverse;
         --map-share: 40vh;
     }
@@ -1371,7 +1371,7 @@ body.is-busy .next-stop {
         right: 0;
         left: 0;
         z-index: 2400;
-        height: calc(var(--safe-top) + 10px);
+        height: var(--safe-top);
         background: linear-gradient(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0));
         pointer-events: none;
     }

@@ -2061,5 +2061,15 @@ function handleGpsError(error) {
         document.addEventListener(eventName, (event) => event.preventDefault(), { passive: false });
     });
 
+    // iPhone (programa iš pradžios ekrano): uždarius klaviatūrą puslapis kartais lieka
+    // pasislinkęs ir apačioje atsiranda tamsi juosta – grąžiname jį į vietą
+    if (navigator.standalone === true) {
+        document.addEventListener('focusout', () => {
+            setTimeout(() => {
+                if (!document.activeElement || document.activeElement === document.body) window.scrollTo(0, 0);
+            }, 80);
+        });
+    }
+
     updateSettingsButtonState();
     loadDataFromLocalStorage();
