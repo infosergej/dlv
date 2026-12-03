@@ -116,7 +116,9 @@
     let lastNominatimRequestAt = 0;
 
     // HeiGIT (openrouteservice): maršrutai ir adresų eiliškumo optimizavimas
-    const ORS_BASE_URL = 'https://api.openrouteservice.org';
+    // api.openrouteservice.org išjungtas 2026-11 – naudojame api.heigit.org
+    const ORS_DIRECTIONS_URL = 'https://api.heigit.org/openrouteservice/v2/directions';
+    const ORS_OPTIMIZATION_URL = 'https://api.heigit.org/vroom/v0';
     const ORS_PROFILE = 'driving-car';
     const ORS_KEY_STORAGE = 'adpakas_ors_api_key';
 
@@ -683,7 +685,7 @@
         setOptimizingState(true);
 
         try {
-            const response = await fetch(`${ORS_BASE_URL}/optimization`, {
+            const response = await fetch(ORS_OPTIMIZATION_URL, {
                 method: 'POST',
                 headers: {
                     'Authorization': key,
@@ -970,7 +972,7 @@
     }
 
     async function fetchOrsDirections(coordinates, key) {
-        const response = await fetch(`${ORS_BASE_URL}/v2/directions/${ORS_PROFILE}/geojson`, {
+        const response = await fetch(`${ORS_DIRECTIONS_URL}/${ORS_PROFILE}/geojson`, {
             method: 'POST',
             headers: {
                 'Authorization': key,
