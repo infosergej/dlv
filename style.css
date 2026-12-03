@@ -1352,9 +1352,28 @@ body.is-busy .next-stop {
    ========================================================= */
 
 @media (max-width: 768px) {
+    /* iPhone PWA: 100dvh būna trumpesnis už ekraną (lieka juoda juosta apačioje),
+       todėl body pritvirtiname prie ekrano kraštų, o panelė užima likusią vietą */
     body {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: auto;
         flex-direction: column-reverse;
-        --map-share: 40dvh;
+        --map-share: 40vh;
+    }
+
+    /* Būsenos juosta virš žemėlapio – šešėlis, kad laikrodis būtų įskaitomas */
+    body::after {
+        content: "";
+        position: fixed;
+        top: 0;
+        right: 0;
+        left: 0;
+        z-index: 2400;
+        height: calc(var(--safe-top) + 10px);
+        background: linear-gradient(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0));
+        pointer-events: none;
     }
 
     /* +16px – po suapvalintu panelės kraštu */
@@ -1365,12 +1384,15 @@ body.is-busy .next-stop {
     }
 
     body.sidebar-hidden #map {
-        height: 100dvh;
+        flex: 1 1 auto;
+        height: auto;
     }
 
     #sidebar {
+        flex: 1 1 auto;
         width: 100%;
-        height: calc(100dvh - var(--map-share));
+        height: auto;
+        min-height: 0;
         margin: 0;
         border-right: none;
         border-radius: 20px 20px 0 0;
@@ -1384,7 +1406,21 @@ body.is-busy .next-stop {
 
     /* Žemėlapis viršuje, todėl iPhone „iškirptė“ – žemėlapio pusėje, ne panelėje */
     .panel-head {
-        padding: 12px 12px 8px 16px;
+        position: relative;
+        padding: 20px 12px 8px 16px;
+    }
+
+    /* „Rankenėlė“ – panelė aiškiai atskirta nuo žemėlapio */
+    .panel-head::before {
+        content: "";
+        position: absolute;
+        top: 7px;
+        left: 50%;
+        width: 36px;
+        height: 4px;
+        border-radius: 4px;
+        background: var(--line-strong);
+        transform: translateX(-50%);
     }
 
     .brand-mark {
@@ -1433,14 +1469,16 @@ body.is-busy .next-stop {
 
     /* GPS – žemėlapio apačioje kairėje, virš panelės */
     #gps-btn {
+        top: calc(var(--map-share) - 62px);
         right: auto;
-        bottom: calc(100dvh - var(--map-share) + 14px);
+        bottom: auto;
         left: calc(14px + var(--safe-left));
         width: 48px;
         height: 48px;
     }
 
     body.sidebar-hidden #gps-btn {
+        top: auto;
         bottom: calc(24px + var(--safe-bottom));
     }
 
@@ -1454,7 +1492,7 @@ body.is-busy .next-stop {
     }
 
     /* Atribucija virš suapvalintos panelės krašto */
-    .leaflet-bottom { bottom: 16px; }
+    .leaflet-bottom { bottom: 18px; }
 
     .leaflet-control-attribution { font-size: 9.5px; }
     .leaflet-control-attribution .attribution-extra { display: none; }
@@ -1485,9 +1523,9 @@ body.is-busy .next-stop {
 
 /* Žemi ekranai (iPhone SE ir pan.) – mažiau tarpų */
 @media (max-width: 768px) and (max-height: 700px) {
-    body { --map-share: 34dvh; }
+    body { --map-share: 34vh; }
 
-    .panel-head { padding-top: 8px; padding-bottom: 6px; }
+    .panel-head { padding-top: 16px; padding-bottom: 6px; }
     .brand-text p { display: none; }
     .progress { padding-bottom: 8px; }
     .next-stop { padding: 10px; }

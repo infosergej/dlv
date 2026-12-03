@@ -4,7 +4,7 @@
 //    (kad po atnaujinimo HTML ir script.js visada būtų tos pačios versijos)
 //  - CDN bibliotekos -> stale-while-revalidate
 //  - žemėlapio plytelės -> talpykla pirmiausia (ribotas kiekis)
-const CACHE_VERSION = 'v14';
+const CACHE_VERSION = 'v15';
 const SHELL_CACHE = `marsrutas-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `marsrutas-runtime-${CACHE_VERSION}`;
 const TILE_CACHE = `marsrutas-tiles-${CACHE_VERSION}`;
