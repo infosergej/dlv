@@ -1,9 +1,10 @@
 // Maršruto planavimo sistemos Service Worker
 // Strategijos:
 //  - programos apvalkalas (HTML/CSS/JS) -> tinklas pirmiausia, kai nėra tinklo - talpykla
+//    (kad po atnaujinimo HTML ir script.js visada būtų tos pačios versijos)
 //  - CDN bibliotekos -> stale-while-revalidate
 //  - žemėlapio plytelės -> talpykla pirmiausia (ribotas kiekis)
-const CACHE_VERSION = 'v12';
+const CACHE_VERSION = 'v14';
 const SHELL_CACHE = `marsrutas-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `marsrutas-runtime-${CACHE_VERSION}`;
 const TILE_CACHE = `marsrutas-tiles-${CACHE_VERSION}`;
@@ -66,8 +67,11 @@ async function trimCache(cacheName, maxEntries) {
 async function networkFirstNavigation(request) {
   try {
     const response = await fetch(request);
-    const cache = await caches.open(SHELL_CACHE);
-    cache.put('./index.html', response.clone());
+    // Klaidų puslapių (404/500) nesaugome vietoj veikiančios programos
+    if (response.ok) {
+      const cache = await caches.open(SHELL_CACHE);
+      cache.put('./index.html', response.clone());
+    }
     return response;
   } catch (error) {
     const cached = await caches.match('./index.html');
@@ -76,6 +80,21 @@ async function networkFirstNavigation(request) {
       status: 503,
       headers: { 'Content-Type': 'text/plain; charset=utf-8' }
     });
+  }
+}
+
+async function networkFirst(request, cacheName) {
+  try {
+    const response = await fetch(request);
+    if (response && response.ok) {
+      const cache = await caches.open(cacheName);
+      cache.put(request, response.clone());
+    }
+    return response;
+  } catch (error) {
+    // ?v=… versija nesvarbi, kai nėra ryšio – tinka bet kuri išsaugota kopija
+    const cached = await caches.match(request, { ignoreSearch: true });
+    return cached || Response.error();
   }
 }
 
@@ -126,8 +145,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Programos failai ir CDN bibliotekos
-  if (url.origin === self.location.origin || CDN_HOSTS.includes(url.hostname)) {
+  // Programos failai: visada naujausia versija, be tinklo - iš talpyklos
+  if (url.origin === self.location.origin) {
+    event.respondWith(networkFirst(request, SHELL_CACHE));
+    return;
+  }
+
+  // CDN bibliotekos (versija fiksuota URL'e)
+  if (CDN_HOSTS.includes(url.hostname)) {
     event.respondWith(staleWhileRevalidate(request, RUNTIME_CACHE));
   }
 

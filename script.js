@@ -82,25 +82,32 @@
     map.on('popupopen', () => document.body.classList.add('map-popup-open'));
     map.on('popupclose', () => document.body.classList.remove('map-popup-open'));
 
-    let initialMarkersGroup = L.layerGroup().addTo(map);
-    let routeMarkersGroup = L.layerGroup().addTo(map);
+    // --- Būsena ---
+    const markersGroup = L.layerGroup().addTo(map);
     let routeLineLayer = null;         // Sudaryto maršruto linija (HeiGIT)
     let routeRequestId = 0;            // Apsauga nuo pasenusių atsakymų
+    let routeRebuildTimer = null;
     let isOptimizing = false;
+    let isImporting = false;
     let searchTimeout = null;
     let startPoint = null;
-    let isRouteCurrentlyBuilt = false; // ИЗМЕНЕНИЕ: Переменная для отслеживания статуса маршрута
-    let gpsState = 0; // 0 - выключено, 1 - точка поставлена, 2 - включен LIVE
-    let gpsWatchId = null;       // Сюда запишется ID постоянного слежения, чтобы его можно было выключить
-    let userLocationMarker = null; // Отдельный маркер для текущего положения водителя
-    let accuracyCircle = null;     // Круг точности GPS
-    let followUser = true;         // Следить ли за машиной автоматически
-    let searchAbortController = null; // Позволяет отменить устаревший запрос автодополнения
-    const MAX_GOOGLE_WAYPOINTS = 9; // Google Maps принимает не более 9 промежуточных точек
+    let isRouteCurrentlyBuilt = false;
+    let gpsState = 0;              // 0 – išjungta, 1 – vieta nustatyta, 2 – LIVE sekimas
+    let gpsWatchId = null;
+    let userLocationMarker = null;
+    let accuracyCircle = null;
+    let followUser = true;         // Ar žemėlapis seka automobilį
+    let lastGpsPosition = null;    // Paskutinė LIVE pozicija { lat, lng, at }
+    let searchAbortController = null;
+    let toastTimer = null;
+
+    const STORAGE_KEY = 'adpakas_route_data';
+    const MAX_GOOGLE_WAYPOINTS = 9; // Google Maps priima ne daugiau 9 tarpinių taškų
 
     // Adresų paieška: Photon (fuzzy, be rakto) + Nominatim (atsarginis variantas)
     const PHOTON_SEARCH_URL = 'https://photon.komoot.io/api/';
     const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
+    const VILNIUS_BBOX = '24.95,54.53,25.55,54.86';   // Vilniaus miestas su priemiesčiais
     const LITHUANIA_BBOX = '20.9,53.8,26.9,56.5';
     const SEARCH_DEBOUNCE_MS = 350;
     const NOMINATIM_MIN_INTERVAL = 1100; // Nominatim politika: 1 užklausa per sekundę
@@ -112,7 +119,8 @@
     const ORS_BASE_URL = 'https://api.openrouteservice.org';
     const ORS_PROFILE = 'driving-car';
     const ORS_KEY_STORAGE = 'adpakas_ors_api_key';
-    
+
+    const ICON_CHECK = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"></use></svg>';
 
     // --- Вспомогательные функции ---
 
@@ -134,14 +142,15 @@
         return Number.isFinite(num) ? num : null;
     }
 
-    // Žymeklio ikona: 28 px apskritimas, tiksliai centruotas koordinatėje
+    // --- Bendros pagalbinės funkcijos ---
+
     function createNumberIcon(label, extraClass = '') {
         return L.divIcon({
             className: `number-marker${extraClass ? ` ${extraClass}` : ''}`,
             html: label,
-            iconSize: [28, 28],
-            iconAnchor: [14, 14],
-            popupAnchor: [0, -16]
+            iconSize: [30, 30],
+            iconAnchor: [15, 15],
+            popupAnchor: [0, -18]
         });
     }
 
@@ -155,28 +164,379 @@
         };
     }
 
-    // Единый шаблон элемента списка адресов
-    function createAddressListItem(title, lat, lng) {
+    function navigationUrl(lat, lng) {
+        return `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${lat},${lng}`;
+    }
+
+    function showToast(message, duration = 2800) {
+        const toast = document.getElementById('toast');
+        if (!toast) return;
+        toast.textContent = message;
+        toast.hidden = false;
+        // Leidžiame naršyklei pritaikyti hidden=false prieš animaciją
+        requestAnimationFrame(() => toast.classList.add('is-visible'));
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toast.classList.remove('is-visible');
+            toastTimer = setTimeout(() => { toast.hidden = true; }, 250);
+        }, duration);
+    }
+
+    // --- Adresų sąrašas (DOM yra vienintelis duomenų šaltinis) ---
+
+    function getItems() {
+        return Array.from(document.querySelectorAll('#address-list .address-item'));
+    }
+
+    function isItemDone(item) {
+        return item.dataset.done === '1';
+    }
+
+    function pendingItems() {
+        return getItems().filter((item) => !isItemDone(item));
+    }
+
+    function itemPoint(item) {
+        return {
+            title: item.dataset.title,
+            lat: parseFloat(item.dataset.lat),
+            lng: parseFloat(item.dataset.lng)
+        };
+    }
+
+    function createAddressListItem(title, lat, lng, done = false, doneAt = null) {
         const li = document.createElement('li');
         li.className = 'address-item';
-        li.setAttribute('data-lat', lat);
-        li.setAttribute('data-lng', lng);
-        li.setAttribute('data-title', title);
+        li.dataset.lat = lat;
+        li.dataset.lng = lng;
+        li.dataset.title = title;
+        li.dataset.done = done ? '1' : '0';
+        if (done && doneAt) li.dataset.doneAt = String(doneAt);
 
         li.innerHTML = `
             <div class="drag-handle" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-grip"></use></svg></div>
+            <span class="address-num" aria-hidden="true"></span>
             <div class="address-content">
                 <div class="address-title">${escapeHtml(title)}</div>
-                <div class="address-meta">${lat.toFixed(4)}, ${lng.toFixed(4)}</div>
+                <div class="address-status"></div>
             </div>
             <div class="address-actions">
                 <select class="position-select" onchange="changePosition(this)" title="Pozicija maršrute" aria-label="Pozicija maršrute"></select>
-                <button class="delete-btn" onclick="deleteItem(this)" title="Pašalinti adresą" aria-label="Pašalinti adresą"><svg class="icon icon-sm"><use href="#i-trash"></use></svg></button>
+                <button class="done-btn" type="button" onclick="toggleDone(this)"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"></use></svg></button>
+                <button class="delete-btn" type="button" onclick="deleteItem(this)" title="Pašalinti adresą" aria-label="Pašalinti adresą"><svg class="icon icon-sm" aria-hidden="true"><use href="#i-trash"></use></svg></button>
             </div>
         `;
-
         return li;
     }
+
+    function isDuplicateAddress(lat, lng) {
+        return getItems().some((item) => {
+            return Math.abs(parseFloat(item.dataset.lat) - lat) < 0.00005
+                && Math.abs(parseFloat(item.dataset.lng) - lng) < 0.00005;
+        });
+    }
+
+    // Iš kur skaičiuojamas maršrutas: LIVE GPS → paskutinis pristatytas adresas → startas
+    function routeOrigin() {
+        if (gpsState === 2 && lastGpsPosition && Date.now() - lastGpsPosition.at < 120000) {
+            return { lat: lastGpsPosition.lat, lng: lastGpsPosition.lng, label: 'Mano vieta (GPS)' };
+        }
+
+        const delivered = getItems()
+            .filter(isItemDone)
+            .sort((a, b) => Number(a.dataset.doneAt || 0) - Number(b.dataset.doneAt || 0));
+        if (delivered.length) {
+            const last = itemPoint(delivered[delivered.length - 1]);
+            return { lat: last.lat, lng: last.lng, label: last.title };
+        }
+
+        if (startPoint) return { lat: startPoint.lat, lng: startPoint.lng, label: startPoint.title };
+        return null;
+    }
+
+    function updateListState() {
+        const items = getItems();
+        const total = items.length;
+        const pending = items.filter((item) => !isItemDone(item));
+        const doneCount = total - pending.length;
+        const nextItem = pending[0] || null;
+        const hasOrigin = Boolean(routeOrigin());
+
+        // Eilutės: numeris, būsena, pozicijos pasirinkimas
+        items.forEach((item, index) => {
+            const done = isItemDone(item);
+            const isNext = item === nextItem;
+            item.classList.toggle('is-done', done);
+            item.classList.toggle('is-next', isNext && (isRouteCurrentlyBuilt || doneCount > 0));
+            item.querySelector('.address-num').textContent = String(index + 1);
+
+            const status = item.querySelector('.address-status');
+            status.textContent = done ? 'Pristatyta' : (item.classList.contains('is-next') ? 'Kitas adresas' : '');
+
+            const doneBtn = item.querySelector('.done-btn');
+            const doneLabel = done ? 'Grąžinti į nepristatytus' : 'Pažymėti kaip pristatytą';
+            doneBtn.title = doneLabel;
+            doneBtn.setAttribute('aria-label', doneLabel);
+            doneBtn.setAttribute('aria-pressed', String(done));
+
+            const select = item.querySelector('.position-select');
+            select.textContent = '';
+            for (let i = 1; i <= total; i++) {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.textContent = i;
+                if (i === index + 1) opt.selected = true;
+                select.appendChild(opt);
+            }
+        });
+
+        // Progresas
+        document.getElementById('progress-done').textContent = String(doneCount);
+        document.getElementById('progress-total').textContent = String(total);
+        document.getElementById('progress-fill').style.width = total ? `${(doneCount / total) * 100}%` : '0%';
+        document.getElementById('progress').classList.toggle('is-complete', total > 0 && doneCount === total);
+
+        // Kitas adresas
+        const nextCard = document.getElementById('next-stop');
+        const showNext = Boolean(nextItem) && (isRouteCurrentlyBuilt || doneCount > 0);
+        nextCard.hidden = !showNext;
+        if (showNext) {
+            document.getElementById('next-stop-num').textContent = String(items.indexOf(nextItem) + 1);
+            document.getElementById('next-stop-title').textContent = nextItem.dataset.title;
+        }
+
+        // Mygtukai
+        const canBuild = hasOrigin && pending.length >= 1;
+        const routeBtn = document.getElementById('route-btn');
+        routeBtn.disabled = !canBuild || isOptimizing;
+        routeBtn.querySelector('.btn-text').textContent = isRouteCurrentlyBuilt ? 'Perskaičiuoti maršrutą' : 'Sukurti maršrutą';
+
+        const optimizeBtn = document.getElementById('optimize-btn');
+        optimizeBtn.hidden = !(hasOrigin && pending.length >= 2);
+        optimizeBtn.disabled = isOptimizing;
+
+        document.getElementById('gmaps-route-btn').hidden = !(hasOrigin && pending.length >= 1);
+        document.getElementById('new-route-btn').disabled = total === 0 || isOptimizing;
+
+        const hint = document.getElementById('start-hint');
+        if (hint) hint.hidden = Boolean(startPoint) || total === 0;
+    }
+
+    // Žymekliai žemėlapyje: startas + visi adresai (pristatyti – pilki)
+    function renderMarkers() {
+        markersGroup.clearLayers();
+
+        if (startPoint) {
+            const startPopup = `
+                <div class="info-popup">
+                    <div class="info-popup__eyebrow">Maršruto pradžia</div>
+                    <div class="info-popup__title">${escapeHtml(startPoint.title)}</div>
+                    <a class="info-popup__btn" href="${navigationUrl(startPoint.lat, startPoint.lng)}" target="_blank" rel="noopener">Navigacija</a>
+                </div>
+            `;
+            L.marker([startPoint.lat, startPoint.lng], { icon: createNumberIcon('S', 'start-marker'), zIndexOffset: 200 })
+                .addTo(markersGroup)
+                .bindPopup(startPopup, popupOptions());
+        }
+
+        const items = getItems();
+        const nextItem = pendingItems()[0] || null;
+
+        items.forEach((item, index) => {
+            const { title, lat, lng } = itemPoint(item);
+            const done = isItemDone(item);
+            const isNext = item === nextItem;
+            const extraClass = done ? 'is-done' : (isNext ? 'is-next' : '');
+            const label = done ? ICON_CHECK : String(index + 1);
+
+            const popup = `
+                <div class="info-popup">
+                    <div class="info-popup__eyebrow">Gavėjas ${index + 1}${done ? ' · pristatyta' : (isNext ? ' · kitas' : '')}</div>
+                    <div class="info-popup__title">${escapeHtml(title)}</div>
+                    <div class="info-popup__actions">
+                        <a class="info-popup__btn" href="${navigationUrl(lat, lng)}" target="_blank" rel="noopener">Navigacija</a>
+                        <button class="info-popup__btn info-popup__btn--done" type="button" onclick="toggleDoneByIndex(${index})">${done ? 'Grąžinti' : 'Pristatyta'}</button>
+                    </div>
+                    <button class="info-popup__link" type="button" onclick="deleteItemByIndex(${index})">Pašalinti adresą</button>
+                </div>
+            `;
+
+            L.marker([lat, lng], {
+                icon: createNumberIcon(label, extraClass),
+                zIndexOffset: isNext ? 1000 : (done ? -500 : 0)
+            }).addTo(markersGroup).bindPopup(popup, popupOptions());
+        });
+    }
+
+    function fitMapToPoints() {
+        const points = getItems().map((item) => [parseFloat(item.dataset.lat), parseFloat(item.dataset.lng)]);
+        if (startPoint) points.push([startPoint.lat, startPoint.lng]);
+        if (!points.length) return;
+        if (points.length === 1) {
+            map.setView(points[0], 15);
+            return;
+        }
+        map.fitBounds(L.latLngBounds(points), { padding: [40, 40], maxZoom: 15 });
+    }
+
+    // Po bet kokio sąrašo pakeitimo: perpiešiame, išsaugome, o jei maršrutas
+    // jau buvo sudarytas – perskaičiuojame jį (su nedideliu delsimu)
+    function afterListChange() {
+        updateListState();
+        renderMarkers();
+
+        if (isRouteCurrentlyBuilt) {
+            if (!pendingItems().length) {
+                clearRouteDrawing();
+                updateListState();
+                if (getItems().length) showRouteSummaryMessage('Visi adresai pristatyti!');
+            } else {
+                scheduleRouteRebuild();
+            }
+        }
+        saveDataToLocalStorage();
+    }
+
+    function scheduleRouteRebuild() {
+        clearTimeout(routeRebuildTimer);
+        routeRebuildTimer = setTimeout(() => buildFinalRoute(false), 500);
+    }
+
+    function addAddressToList(title, lat, lng, { silent = false } = {}) {
+        if (isDuplicateAddress(lat, lng)) {
+            if (silent) return 'duplicate';
+            if (!confirm('Šis adresas jau yra sąraše. Pridėti dar kartą?')) return 'skipped';
+        }
+
+        document.getElementById('address-list').appendChild(createAddressListItem(title, lat, lng));
+        afterListChange();
+
+        if (!silent) {
+            fitMapToPoints();
+            // Paskutinis pridėtas adresas matomas sąraše
+            const last = getItems().pop();
+            if (last) last.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        return 'added';
+    }
+
+    function setStartPoint(title, lat, lng) {
+        startPoint = { title, lat, lng };
+        document.getElementById('start-point-text').textContent = title;
+        document.getElementById('start-point-display').hidden = false;
+        document.querySelector('.start-input-box').hidden = true;
+        map.setView([lat, lng], 14);
+        afterListChange();
+    }
+
+    function deleteStartPoint() {
+        if (!confirm('Pašalinti starto vietą?')) return;
+
+        startPoint = null;
+        document.getElementById('start-point-display').hidden = true;
+        document.getElementById('start-point-text').textContent = '';
+        document.querySelector('.start-input-box').hidden = false;
+        if (gpsState === 1) resetGpsButton();
+
+        if (isRouteCurrentlyBuilt && !routeOrigin()) {
+            clearRouteDrawing();
+        }
+        afterListChange();
+        document.getElementById('start-input').focus();
+    }
+
+    function changePosition(selectElement) {
+        const itemToMove = selectElement.closest('.address-item');
+        const targetPosition = parseInt(selectElement.value, 10) - 1;
+        const listContainer = document.getElementById('address-list');
+
+        listContainer.removeChild(itemToMove);
+        const currentItems = getItems();
+        if (targetPosition >= currentItems.length) listContainer.appendChild(itemToMove);
+        else listContainer.insertBefore(itemToMove, currentItems[targetPosition]);
+
+        afterListChange();
+    }
+
+    function removeItem(item) {
+        if (!item) return;
+        if (!confirm('Pašalinti šį adresą iš maršruto?')) return;
+        item.remove();
+        afterListChange();
+    }
+
+    function deleteItem(buttonElement) {
+        removeItem(buttonElement.closest('.address-item'));
+    }
+
+    function deleteItemByIndex(index) {
+        map.closePopup();
+        removeItem(getItems()[index]);
+    }
+
+    function setItemDone(item, done) {
+        if (!item) return;
+        item.dataset.done = done ? '1' : '0';
+        if (done) item.dataset.doneAt = String(Date.now());
+        else delete item.dataset.doneAt;
+        afterListChange();
+
+        if (done) {
+            const left = pendingItems().length;
+            showToast(left ? `Pristatyta. Liko: ${left}` : 'Visi adresai pristatyti!');
+        }
+    }
+
+    function toggleDone(buttonElement) {
+        const item = buttonElement.closest('.address-item');
+        setItemDone(item, !isItemDone(item));
+    }
+
+    function toggleDoneByIndex(index) {
+        map.closePopup();
+        const item = getItems()[index];
+        if (item) setItemDone(item, !isItemDone(item));
+    }
+
+    // --- Kitas adresas ---
+
+    function navigateToNext() {
+        const next = pendingItems()[0];
+        if (!next) return;
+        const { lat, lng } = itemPoint(next);
+        window.open(navigationUrl(lat, lng), '_blank', 'noopener');
+    }
+
+    function markNextDone() {
+        const next = pendingItems()[0];
+        if (next) setItemDone(next, true);
+    }
+
+    function focusNextOnMap() {
+        const next = pendingItems()[0];
+        if (!next) return;
+        const { lat, lng } = itemPoint(next);
+        map.setView([lat, lng], 16);
+    }
+
+    // --- Naujas maršrutas ---
+
+    function startNewRoute() {
+        if (!getItems().length) return;
+        const message = startPoint
+            ? 'Pradėti naują maršrutą? Visi adresai bus pašalinti, starto vieta liks.'
+            : 'Pradėti naują maršrutą? Visi adresai bus pašalinti.';
+        if (!confirm(message)) return;
+
+        clearRouteDrawing();
+        document.getElementById('address-list').textContent = '';
+        afterListChange();
+        if (startPoint) map.setView([startPoint.lat, startPoint.lng], 13);
+        showToast('Naujas maršrutas. Įveskite adresus.');
+        document.getElementById('address-input').focus();
+    }
+
+    // --- Maršruto santrauka ---
 
     function formatDistance(meters) {
         if (meters < 1000) return `${Math.round(meters)} m`;
@@ -191,49 +551,309 @@
         return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
     }
 
-    function showRouteSummary(distanceMeters, timeSeconds) {
+    function showRouteSummary(distanceMeters, timeSeconds, originLabel) {
         const box = document.getElementById('route-summary');
-        const text = document.getElementById('route-summary-text');
-        if (!box || !text) return;
-
-        if (!Number.isFinite(distanceMeters) || !Number.isFinite(timeSeconds)) {
-            hideRouteSummary();
-            return;
-        }
-
-        text.textContent = `${formatDistance(distanceMeters)} · ${formatDuration(timeSeconds)}`;
+        box.classList.remove('is-message');
+        document.getElementById('route-summary-text').innerHTML =
+            `<strong>${formatDistance(distanceMeters)}</strong><span>·</span><strong>${formatDuration(timeSeconds)}</strong>`
+            + (originLabel ? `<small>nuo: ${escapeHtml(originLabel)}</small>` : '');
         box.hidden = false;
-        // Kompaktiška veiksmų eilutė telefone
-        document.body.classList.add('has-route-summary');
-        setRouteActionsVisible(true);
     }
 
     function showRouteSummaryMessage(message) {
         const box = document.getElementById('route-summary');
-        const text = document.getElementById('route-summary-text');
-        if (!box || !text) return;
-
-        text.textContent = message;
+        box.classList.add('is-message');
+        document.getElementById('route-summary-text').textContent = message;
         box.hidden = false;
-        document.body.classList.remove('has-route-summary');
-        setRouteActionsVisible(false);
     }
 
     function hideRouteSummary() {
-        const box = document.getElementById('route-summary');
-        if (box) box.hidden = true;
-        document.body.classList.remove('has-route-summary');
-        setRouteActionsVisible(false);
+        document.getElementById('route-summary').hidden = true;
     }
 
-    function setRouteActionsVisible(visible) {
-        const btn = document.getElementById('gmaps-route-btn');
-        if (btn) btn.hidden = !visible;
+    // --- Maršruto braižymas ---
+
+    function removeRouteLine() {
+        if (routeLineLayer !== null) {
+            map.removeLayer(routeLineLayer);
+            routeLineLayer = null;
+        }
     }
 
-    function hasDeliveryPoints() {
-        return document.querySelectorAll('.address-item').length > 0;
+    function clearRouteDrawing() {
+        routeRequestId++;
+        clearTimeout(routeRebuildTimer);
+        removeRouteLine();
+        isRouteCurrentlyBuilt = false;
+        hideRouteSummary();
     }
+
+    function drawRouteOnMap(feature, shouldFit) {
+        const latlngs = feature.geometry.coordinates
+            .map((coord) => [toFiniteNumber(coord[1]), toFiniteNumber(coord[0])])
+            .filter(([lat, lng]) => lat !== null && lng !== null);
+
+        if (latlngs.length < 2) throw new Error('HeiGIT negrąžino maršruto linijos.');
+
+        removeRouteLine();
+        routeLineLayer = L.layerGroup([
+            L.polyline(latlngs, { color: '#ffffff', weight: 9, opacity: 0.95 }),
+            L.polyline(latlngs, { color: getComputedStyle(document.documentElement).getPropertyValue('--route').trim() || '#0f766e', weight: 5, opacity: 1 })
+        ]).addTo(map);
+
+        if (shouldFit) {
+            map.fitBounds(L.latLngBounds(latlngs), { padding: [32, 32], maxZoom: 16 });
+        }
+    }
+
+    // Sudaro maršrutą per HeiGIT Directions API: nuo routeOrigin() per visus nepristatytus adresus
+    async function buildFinalRoute(shouldFit = true) {
+        clearTimeout(routeRebuildTimer);
+        const origin = routeOrigin();
+        const pending = pendingItems().map(itemPoint);
+        if (!origin || !pending.length) return false;
+
+        const key = getOrsKey();
+        if (!key) {
+            showRouteSummaryMessage('Įveskite HeiGIT API raktą, kad būtų apskaičiuotas maršrutas.');
+            openSettingsDialog('Norint apskaičiuoti maršrutą, įveskite HeiGIT API raktą.');
+            return false;
+        }
+
+        const requestId = ++routeRequestId;
+        showRouteSummaryMessage('Skaičiuojamas maršrutas…');
+
+        try {
+            const coordinates = [[origin.lng, origin.lat], ...pending.map((point) => [point.lng, point.lat])];
+            const feature = await fetchOrsDirections(coordinates, key);
+            if (requestId !== routeRequestId) return false;
+
+            drawRouteOnMap(feature, shouldFit);
+            isRouteCurrentlyBuilt = true;
+
+            const summary = feature.properties && feature.properties.summary;
+            if (summary && Number.isFinite(summary.distance) && Number.isFinite(summary.duration)) {
+                showRouteSummary(summary.distance, summary.duration, origin.label);
+            } else {
+                showRouteSummaryMessage('Maršrutas sukurtas.');
+            }
+
+            updateListState();
+            renderMarkers();
+            saveDataToLocalStorage();
+
+            if (shouldFit && window.innerWidth <= 768) {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+            return true;
+        } catch (error) {
+            if (requestId !== routeRequestId) return false;
+            console.warn('[ORS] Maršruto klaida:', error);
+            removeRouteLine();
+            isRouteCurrentlyBuilt = false;
+            showRouteSummaryMessage(describeOrsFailure(
+                error,
+                'Nepavyko apskaičiuoti maršruto. Patikrinkite interneto ryšį ir bandykite dar kartą.'
+            ));
+            updateListState();
+            saveDataToLocalStorage();
+            return false;
+        }
+    }
+
+    // HeiGIT Optimization (VROOM): sudėlioja nepristatytus adresus optimalia tvarka
+    async function optimizeRoute() {
+        if (isOptimizing) return;
+
+        const origin = routeOrigin();
+        const pending = pendingItems();
+        if (!origin || pending.length < 2) return;
+
+        const key = getOrsKey();
+        if (!key) {
+            openSettingsDialog('Norint apskaičiuoti optimalų maršrutą, įveskite HeiGIT API raktą.');
+            return;
+        }
+
+        const jobs = pending.map((item, index) => {
+            const { lat, lng } = itemPoint(item);
+            return { id: index, location: [lng, lat] };
+        });
+
+        setOptimizingState(true);
+
+        try {
+            const response = await fetch(`${ORS_BASE_URL}/optimization`, {
+                method: 'POST',
+                headers: {
+                    'Authorization': key,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    jobs,
+                    vehicles: [{ id: 0, profile: ORS_PROFILE, start: [origin.lng, origin.lat] }]
+                })
+            });
+
+            if (!response.ok) throw new Error(await describeOrsError(response));
+
+            const data = await response.json();
+            if (!data || data.code !== 0) throw new Error('HeiGIT negalėjo suplanuoti optimalaus maršruto.');
+
+            const route = Array.isArray(data.routes) ? data.routes[0] : null;
+            const order = route && Array.isArray(route.steps)
+                ? route.steps.filter((step) => step.type === 'job').map((step) => step.job)
+                : [];
+            if (order.length < 2) throw new Error('HeiGIT negrąžino optimizuotos tvarkos.');
+
+            // Jei sąrašas pasikeitė kol laukėme atsakymo, tvarka nebetinka
+            const current = pendingItems();
+            if (current.length !== pending.length || current.some((item, i) => item !== pending[i])) {
+                throw new Error('Adresų sąrašas pasikeitė skaičiavimo metu. Bandykite dar kartą.');
+            }
+
+            applyOptimizedOrder(order, pending);
+            setOptimizingState(false);
+            await buildFinalRoute(true);
+            showToast('Adresai sudėlioti optimalia tvarka');
+        } catch (error) {
+            console.warn('[ORS] Optimizavimo klaida:', error);
+            showRouteSummaryMessage(describeOrsFailure(error, 'Nepavyko apskaičiuoti optimalaus maršruto.'));
+        } finally {
+            setOptimizingState(false);
+        }
+    }
+
+    // Pristatyti adresai lieka viršuje (pristatymo tvarka), po jų – optimizuota tvarka
+    function applyOptimizedOrder(order, pending) {
+        const listContainer = document.getElementById('address-list');
+        const delivered = getItems()
+            .filter(isItemDone)
+            .sort((a, b) => Number(a.dataset.doneAt || 0) - Number(b.dataset.doneAt || 0));
+
+        const ordered = [];
+        order.forEach((jobId) => {
+            const item = pending[jobId];
+            if (item && !ordered.includes(item)) ordered.push(item);
+        });
+        // Adresai, kurių optimizatorius nepriskyrė, lieka gale
+        pending.forEach((item) => {
+            if (!ordered.includes(item)) ordered.push(item);
+        });
+
+        [...delivered, ...ordered].forEach((item) => listContainer.appendChild(item));
+        updateListState();
+        renderMarkers();
+        saveDataToLocalStorage();
+    }
+
+    function setOptimizingState(busy) {
+        isOptimizing = busy;
+        document.body.classList.toggle('is-busy', busy);
+
+        const btn = document.getElementById('optimize-btn');
+        btn.classList.toggle('is-loading', busy);
+        btn.setAttribute('aria-busy', String(busy));
+        btn.querySelector('.btn-text').textContent = busy ? 'Skaičiuojama…' : 'Optimali tvarka';
+        updateListState();
+    }
+
+    // Atidaro likusį maršrutą Google Maps navigacijai
+    function openRouteInGoogleMaps() {
+        const origin = routeOrigin();
+        let targets = pendingItems().map(itemPoint);
+        if (!origin || !targets.length) return;
+
+        if (targets.length > MAX_GOOGLE_WAYPOINTS + 1) {
+            targets = targets.slice(0, MAX_GOOGLE_WAYPOINTS + 1);
+            showToast(`Google Maps priima iki ${MAX_GOOGLE_WAYPOINTS + 1} adresų – atidaromi pirmieji ${targets.length}.`, 4500);
+        }
+
+        const destination = targets[targets.length - 1];
+        const waypoints = targets.slice(0, -1);
+
+        let url = 'https://www.google.com/maps/dir/?api=1&travelmode=driving'
+            + `&origin=${origin.lat},${origin.lng}`
+            + `&destination=${destination.lat},${destination.lng}`;
+        if (waypoints.length) {
+            url += `&waypoints=${waypoints.map((point) => `${point.lat},${point.lng}`).join('|')}`;
+        }
+        window.open(url, '_blank', 'noopener');
+    }
+
+    // --- Išsaugojimas ---
+
+    function saveDataToLocalStorage() {
+        const items = getItems().map((item) => ({
+            ...itemPoint(item),
+            done: isItemDone(item),
+            doneAt: item.dataset.doneAt ? Number(item.dataset.doneAt) : null
+        }));
+
+        try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                startPoint,
+                deliveryAddresses: items,
+                routeBuilt: isRouteCurrentlyBuilt
+            }));
+        } catch (error) {
+            console.warn('Nepavyko išsaugoti maršruto:', error);
+        }
+    }
+
+    function loadDataFromLocalStorage() {
+        let data = null;
+        try {
+            data = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+        } catch (error) {
+            console.error('Klaida įkeliant išsaugotus duomenis:', error);
+        }
+
+        if (data && typeof data === 'object') {
+            const startLat = data.startPoint ? toFiniteNumber(data.startPoint.lat) : null;
+            const startLng = data.startPoint ? toFiniteNumber(data.startPoint.lng) : null;
+            if (startLat !== null && startLng !== null) {
+                startPoint = { title: String(data.startPoint.title || 'Startas'), lat: startLat, lng: startLng };
+                document.getElementById('start-point-text').textContent = startPoint.title;
+                document.getElementById('start-point-display').hidden = false;
+                document.querySelector('.start-input-box').hidden = true;
+            }
+
+            const listContainer = document.getElementById('address-list');
+            (Array.isArray(data.deliveryAddresses) ? data.deliveryAddresses : []).forEach((addr) => {
+                const lat = addr ? toFiniteNumber(addr.lat) : null;
+                const lng = addr ? toFiniteNumber(addr.lng) : null;
+                if (lat === null || lng === null) return;
+                const title = String(addr.title || 'Adresas');
+                listContainer.appendChild(createAddressListItem(title, lat, lng, Boolean(addr.done), toFiniteNumber(addr.doneAt)));
+            });
+        }
+
+        updateListState();
+        renderMarkers();
+        if (startPoint || getItems().length) fitMapToPoints();
+
+        if (data && data.routeBuilt && pendingItems().length && routeOrigin() && getOrsKey()) {
+            buildFinalRoute(false);
+        }
+    }
+
+    // --- Meniu ---
+
+    function toggleSidebar() {
+        const isHidden = document.body.classList.toggle('sidebar-hidden');
+        const btn = document.getElementById('toggle-sidebar-btn');
+        const label = btn.querySelector('.btn-label');
+        const text = isHidden ? 'Rodyti sąrašą' : 'Slėpti sąrašą';
+
+        if (label) label.textContent = text;
+        btn.title = text;
+        btn.setAttribute('aria-expanded', String(!isHidden));
+
+        setTimeout(() => map.invalidateSize({ animate: true }), 280);
+    }
+
+    window.addEventListener('resize', () => map.invalidateSize());
 
     // --- HeiGIT (openrouteservice) ---
 
@@ -368,146 +988,6 @@
         }
         return feature;
     }
-
-    function drawRouteOnMap(feature) {
-        const latlngs = feature.geometry.coordinates
-            .map((coord) => [toFiniteNumber(coord[1]), toFiniteNumber(coord[0])])
-            .filter(([lat, lng]) => lat !== null && lng !== null);
-
-        if (latlngs.length < 2) throw new Error('HeiGIT negrąžino maršruto linijos.');
-
-        if (routeLineLayer !== null) {
-            map.removeLayer(routeLineLayer);
-            routeLineLayer = null;
-        }
-
-        routeLineLayer = L.layerGroup([
-            L.polyline(latlngs, { color: '#ffffff', weight: 9, opacity: 0.9 }),
-            L.polyline(latlngs, { color: '#4f46e5', weight: 5, opacity: 1 })
-        ]).addTo(map);
-
-        if (typeof map.fitBounds === 'function' && typeof L.latLngBounds === 'function') {
-            map.fitBounds(L.latLngBounds(latlngs), { padding: [28, 28], maxZoom: 16 });
-        }
-    }
-
-
-    // Drag-and-Drop
-    const list = document.getElementById('address-list');
-    Sortable.create(list, {
-        handle: '.drag-handle',
-        animation: 150,
-        onEnd: () => { 
-            updateListState(); 
-            refreshInitialMarkers(); 
-            // ИЗМЕНЕНИЕ: Если маршрут уже был построен, перестраиваем его при перетаскивании
-            if (isRouteCurrentlyBuilt) {
-                buildFinalRoute(false); // false означает "не скроллить экран вверх"
-            } else {
-                saveDataToLocalStorage(); 
-            }
-        }
-    });
-
-    // Функция сохранения данных в localStorage
-    function saveDataToLocalStorage() {
-        const items = [];
-        document.querySelectorAll('.address-item').forEach(item => {
-            items.push({
-                title: item.getAttribute('data-title'),
-                lat: parseFloat(item.getAttribute('data-lat')),
-                lng: parseFloat(item.getAttribute('data-lng'))
-            });
-        });
-
-        const dataToSave = {
-            startPoint: startPoint,
-            deliveryAddresses: items,
-            routeBuilt: isRouteCurrentlyBuilt // ИЗМЕНЕНИЕ: Сохраняем статус линии маршрута
-        };
-
-        localStorage.setItem('adpakas_route_data', JSON.stringify(dataToSave));
-    }
-
-    // Функция загрузки данных из localStorage при открытии
-    function loadDataFromLocalStorage() {
-        const savedData = localStorage.getItem('adpakas_route_data');
-        if (!savedData) return;
-
-        let data;
-        try {
-            data = JSON.parse(savedData);
-        } catch (e) {
-            console.error("Klaida įkeliant išsaugotus duomenis:", e);
-            return;
-        }
-        if (!data || typeof data !== 'object') return;
-
-        // Восстанавливаем стартовую точку (только с корректными координатами)
-        const startLat = data.startPoint ? toFiniteNumber(data.startPoint.lat) : null;
-        const startLng = data.startPoint ? toFiniteNumber(data.startPoint.lng) : null;
-
-        if (startLat !== null && startLng !== null) {
-            startPoint = {
-                title: String(data.startPoint.title || 'Startas'),
-                lat: startLat,
-                lng: startLng
-            };
-            document.getElementById('start-point-text').textContent = startPoint.title;
-            document.getElementById('start-point-display').style.display = 'flex';
-        }
-
-        // Восстанавливаем адреса доставки, пропуская поврежденные записи
-        const savedAddresses = Array.isArray(data.deliveryAddresses) ? data.deliveryAddresses : [];
-        const loadedAddresses = [];
-        const listContainer = document.getElementById('address-list');
-
-        savedAddresses.forEach(addr => {
-            const lat = addr ? toFiniteNumber(addr.lat) : null;
-            const lng = addr ? toFiniteNumber(addr.lng) : null;
-            if (lat === null || lng === null) return;
-
-            const title = String((addr && addr.title) || 'Adresas');
-            loadedAddresses.push({ title, lat, lng });
-            listContainer.appendChild(createAddressListItem(title, lat, lng));
-        });
-
-        if (!startPoint && loadedAddresses.length === 0) return;
-
-        updateListState();
-        refreshInitialMarkers();
-
-        // Если до перезагрузки маршрут был построен, строим его автоматически
-        if (data.routeBuilt && startPoint && loadedAddresses.length > 0) {
-            buildFinalRoute(false);
-        } else if (startPoint) {
-            map.setView([startPoint.lat, startPoint.lng], 12);
-        } else if (loadedAddresses.length > 0) {
-            map.setView([loadedAddresses[0].lat, loadedAddresses[0].lng], 12);
-        }
-    }
-
-    // Meniu perjungimas: būseną valdo CSS klasė, JS tik atnaujina užrašą
-    function toggleSidebar() {
-        const body = document.body;
-        const isHidden = body.classList.toggle('sidebar-hidden');
-        const btn = document.getElementById('toggle-sidebar-btn');
-        const label = btn.querySelector('.btn-label');
-        const text = isHidden ? 'Rodyti meniu' : 'Paslėpti meniu';
-
-        if (label) label.textContent = text;
-        btn.title = text;
-        btn.setAttribute('aria-expanded', String(!isHidden));
-
-        setTimeout(() => {
-            map.invalidateSize({ animate: true });
-        }, 280);
-    }
-
-    window.addEventListener('resize', () => {
-        map.invalidateSize();
-    });
-
     function debounceSearch(value, type) {
         clearTimeout(searchTimeout);
         const boxId = type === 'start' ? 'start-suggestions' : 'suggestions';
@@ -755,7 +1235,8 @@
         } else if (name) {
             pushUniquePart(parts, name);
         }
-        pushUniquePart(parts, locality);
+        // Miesto rajoną (pvz. „Vingriai“) rodome tik kai nėra miesto – kitaip jis atrodo kaip kita vietovė
+        if (!city) pushUniquePart(parts, locality);
         pushUniquePart(parts, city);
 
         let label = parts.join(', ');
@@ -797,7 +1278,8 @@
         if (street) {
             pushUniquePart(parts, house ? `${street} ${house}` : street);
         }
-        pushUniquePart(parts, locality);
+        // Miesto rajoną (pvz. „Vingriai“) rodome tik kai nėra miesto – kitaip jis atrodo kaip kita vietovė
+        if (!city) pushUniquePart(parts, locality);
         pushUniquePart(parts, city);
 
         let label = parts.join(', ');
@@ -874,6 +1356,7 @@
 
     function rankSuggestions(query, suggestions) {
         const seen = new Set();
+        const kept = [];
 
         return suggestions
             .filter((suggestion) => suggestion && suggestion.label)
@@ -887,17 +1370,46 @@
                 ].join('|');
                 if (seen.has(key)) return false;
                 seen.add(key);
+
+                // Tas pats adresas iš kelių OSM objektų (įėjimai, įstaigos) – rodome tik vieną
+                const label = normalizeSearchText(suggestion.label);
+                const isNearDuplicate = kept.some((other) => other.label === label
+                    && Math.abs(other.lat - suggestion.lat) < 0.001
+                    && Math.abs(other.lng - suggestion.lng) < 0.0015);
+                if (isNearDuplicate) return false;
+                kept.push({ label, lat: suggestion.lat, lng: suggestion.lng });
                 return true;
             })
             .slice(0, MAX_SUGGESTIONS)
             .map(({ suggestion }) => suggestion);
     }
 
-    async function fetchPhotonSuggestions(query, signal, limit = 15) {
+    // Paieškos centras: starto taškas, o jei jo nėra – žemėlapio centras
+    function searchBiasPoint() {
+        if (startPoint) return { lat: startPoint.lat, lng: startPoint.lng };
+        const center = map.getCenter();
+        return { lat: center.lat, lng: center.lng };
+    }
+
+    function distanceKm(a, b) {
+        const rad = Math.PI / 180;
+        const dLat = (b.lat - a.lat) * rad;
+        const dLng = (b.lng - a.lng) * rad;
+        const h = Math.sin(dLat / 2) ** 2
+            + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+        return 12742 * Math.asin(Math.sqrt(h));
+    }
+
+    async function fetchPhotonSuggestions(query, signal, limit = 15, bbox = LITHUANIA_BBOX) {
         const url = new URL(PHOTON_SEARCH_URL);
         url.searchParams.set('q', query);
         url.searchParams.set('limit', String(limit));
-        url.searchParams.set('bbox', LITHUANIA_BBOX);
+        url.searchParams.set('bbox', bbox);
+        // Pirmiau rodome adresus arčiau dabartinės žemėlapio vietos
+        const center = searchBiasPoint();
+        url.searchParams.set('lat', center.lat.toFixed(4));
+        url.searchParams.set('lon', center.lng.toFixed(4));
+        url.searchParams.set('location_bias_scale', '0.3');
 
         // Photon gali būti neprieinamas – po kelių sekundžių persijungiame
         // į Nominatim, kad paieška neliktų amžinai „Ieškoma…“.
@@ -1031,7 +1543,7 @@
         lastNominatimRequestAt = Date.now();
     }
 
-    async function fetchNominatimSuggestions(query, signal) {
+    async function fetchNominatimSuggestions(query, signal, bbox = LITHUANIA_BBOX) {
         const variants = buildNominatimVariants(query);
 
         for (const variant of variants) {
@@ -1039,7 +1551,7 @@
 
             const url = `${NOMINATIM_SEARCH_URL}?format=json&q=${encodeURIComponent(variant)}`
                 + '&countrycodes=lt&addressdetails=1&accept-language=lt'
-                + `&limit=${MAX_SUGGESTIONS}&viewbox=${LITHUANIA_BBOX}&bounded=1`;
+                + `&limit=${MAX_SUGGESTIONS}&viewbox=${bbox}&bounded=1`;
 
             const response = await fetch(url, {
                 signal,
@@ -1058,7 +1570,7 @@
         return [];
     }
 
-    async function searchAddressSuggestions(query, signal) {
+    async function searchAddressSuggestions(query, signal, bbox = LITHUANIA_BBOX) {
         // "Sodų 18 10" aiškiname kaip "Sodų 18-oji g. 10"
         const expandedQuery = expandSoduStreetNumber(query);
         const primaryQuery = expandedQuery || query;
@@ -1066,7 +1578,7 @@
         let photonItems = [];
 
         try {
-            photonItems = await fetchPhotonSuggestions(primaryQuery, signal);
+            photonItems = await fetchPhotonSuggestions(primaryQuery, signal, 15, bbox);
         } catch (error) {
             if (error.name === 'AbortError') throw error;
             // Photon nepasiekiamas – bandome kitus variantus
@@ -1075,7 +1587,7 @@
         // Jei sutrumpinta forma nieko nedavė, bandome originalią užklausą
         if (expandedQuery && !photonItems.length) {
             try {
-                photonItems = await fetchPhotonSuggestions(query, signal);
+                photonItems = await fetchPhotonSuggestions(query, signal, 15, bbox);
             } catch (error) {
                 if (error.name === 'AbortError') throw error;
             }
@@ -1088,7 +1600,7 @@
             if (address && photonItems.every((item) => isSwappedSoduSuggestion(address, item))) {
                 const generalQuery = buildGeneralSoduQuery(address);
                 try {
-                    const generalItems = await fetchPhotonSuggestions(generalQuery, signal, 30);
+                    const generalItems = await fetchPhotonSuggestions(generalQuery, signal, 30, bbox);
                     const relevantItems = generalItems.filter((item) => !isSwappedSoduSuggestion(address, item));
                     photonItems = relevantItems;
                     if (relevantItems.length) rankingQuery = generalQuery;
@@ -1105,7 +1617,7 @@
             const relaxedQuery = buildRelaxedQuery(rankingQuery, photonItems);
             if (relaxedQuery) {
                 try {
-                    const relaxedItems = await fetchPhotonSuggestions(relaxedQuery, signal, 30);
+                    const relaxedItems = await fetchPhotonSuggestions(relaxedQuery, signal, 30, bbox);
                     photonItems = photonItems.concat(relaxedItems);
                 } catch (error) {
                     if (error.name === 'AbortError') throw error;
@@ -1115,7 +1627,7 @@
             const relaxedQuery = buildRelaxedQuery(rankingQuery, []);
             if (relaxedQuery) {
                 try {
-                    photonItems = await fetchPhotonSuggestions(relaxedQuery, signal, 30);
+                    photonItems = await fetchPhotonSuggestions(relaxedQuery, signal, 30, bbox);
                 } catch (error) {
                     if (error.name === 'AbortError') throw error;
                 }
@@ -1124,29 +1636,66 @@
 
         if (photonItems.length) return rankSuggestions(rankingQuery, photonItems);
 
-        const nominatimItems = await fetchNominatimSuggestions(query, signal);
+        const nominatimItems = await fetchNominatimSuggestions(query, signal, bbox);
         return rankSuggestions(rankingQuery, nominatimItems);
     }
 
-    function renderSuggestions(suggestionsBox, items, type) {
+    // Pirmiausia ieškome Vilniuje; jei nieko nėra – visoje Lietuvoje
+    async function searchInServiceArea(query, signal) {
+        const local = await searchAddressSuggestions(query, signal, VILNIUS_BBOX);
+        if (local.length) return { items: local, outside: false };
+        const national = await searchAddressSuggestions(query, signal, LITHUANIA_BBOX);
+        return { items: national, outside: national.length > 0 };
+    }
+
+    function formatSuggestionDistance(km) {
+        if (km < 1) return `${Math.round(km * 1000)} m`;
+        return `${km < 10 ? km.toFixed(1) : Math.round(km)} km`;
+    }
+
+    function renderSuggestions(suggestionsBox, items, type, outside) {
         suggestionsBox.textContent = '';
 
+        if (outside) {
+            const note = document.createElement('div');
+            note.className = 'suggestion-item suggestion-info';
+            note.textContent = 'Vilniuje nerasta – rodomi rezultatai kituose miestuose';
+            suggestionsBox.appendChild(note);
+        }
+
+        const bias = searchBiasPoint();
         items.forEach((item) => {
             const div = document.createElement('div');
             div.className = 'suggestion-item';
             div.setAttribute('role', 'option');
-            div.textContent = item.label;
 
-            div.onclick = () => {
+            const label = document.createElement('span');
+            label.className = 'suggestion-label';
+            label.textContent = item.label;
+            div.appendChild(label);
+
+            const distance = document.createElement('span');
+            distance.className = 'suggestion-distance';
+            distance.textContent = formatSuggestionDistance(distanceKm(bias, item));
+            div.appendChild(distance);
+
+            // mousedown vietoje click: įvesties laukas nepraranda fokuso telefone
+            div.addEventListener('mousedown', (event) => event.preventDefault());
+            div.addEventListener('click', () => {
+                const input = document.getElementById(type === 'start' ? 'start-input' : 'address-input');
+                hideSuggestions();
+                input.value = '';
+
                 if (type === 'start') {
                     setStartPoint(item.label, item.lat, item.lng);
+                    document.getElementById('address-input').focus();
                 } else {
-                    addAddressToList(item.label, item.lat, item.lng);
+                    const result = addAddressToList(item.label, item.lat, item.lng);
+                    if (result === 'added') showToast(`Pridėta: ${item.label}`, 1800);
+                    // Iškart galima vesti kitą adresą
+                    input.focus();
                 }
-                suggestionsBox.style.display = 'none';
-                const inputId = type === 'start' ? 'start-input' : 'address-input';
-                document.getElementById(inputId).value = '';
-            };
+            });
 
             suggestionsBox.appendChild(div);
         });
@@ -1155,8 +1704,7 @@
     }
 
     async function fetchSuggestions(query, type) {
-        const boxId = type === 'start' ? 'start-suggestions' : 'suggestions';
-        const suggestionsBox = document.getElementById(boxId);
+        const suggestionsBox = document.getElementById(type === 'start' ? 'start-suggestions' : 'suggestions');
         if (!suggestionsBox) return;
 
         // Atšaukiame ankstesnę užklausą, kad pasenęs atsakymas neperrašytų naujo
@@ -1167,462 +1715,176 @@
         showSuggestionMessage(suggestionsBox, 'Ieškoma…');
 
         try {
-            const items = await searchAddressSuggestions(query, signal);
+            const { items, outside } = await searchInServiceArea(query, signal);
             if (signal.aborted) return;
 
             if (!items.length) {
                 showSuggestionMessage(suggestionsBox, 'Nieko nerasta. Patikslinkite adresą.');
                 return;
             }
-
-            renderSuggestions(suggestionsBox, items, type);
+            renderSuggestions(suggestionsBox, items, type, outside);
         } catch (error) {
             if (error.name === 'AbortError' || signal.aborted) return;
             showSuggestionMessage(suggestionsBox, 'Nepavyko atlikti paieškos. Patikrinkite interneto ryšį.');
         }
     }
 
-    // Закрываем подсказки по клику вне поля поиска и по Escape
-    document.addEventListener('click', (event) => {
-        if (event.target.closest('.search-container')) return;
-        document.querySelectorAll('.suggestions-box').forEach(box => {
+    function hideSuggestions() {
+        document.querySelectorAll('.suggestions-box').forEach((box) => {
             box.style.display = 'none';
         });
+    }
+
+    // Uždarome pasiūlymus paspaudus už paieškos lauko ir Escape
+    document.addEventListener('click', (event) => {
+        if (!event.target.closest('.search-container')) hideSuggestions();
     });
 
     document.addEventListener('keydown', (event) => {
-        if (event.key !== 'Escape') return;
-        document.querySelectorAll('.suggestions-box').forEach(box => {
-            box.style.display = 'none';
-        });
+        if (event.key === 'Escape') hideSuggestions();
     });
 
-    function setStartPoint(title, lat, lng) {
-        clearRouteLine();
-        startPoint = { title, lat, lng };
-        document.getElementById('start-point-text').textContent = title;
-        document.getElementById('start-point-display').style.display = 'flex';
-        map.setView([lat, lng], 13);
-        refreshInitialMarkers();
-        updateListState();
-        saveDataToLocalStorage(); 
-    }
+    // Rodyklės ↑/↓ pasirenka pasiūlymą, Enter – patvirtina (be pasirinkimo – pirmą)
+    function handleSuggestionKeys(event, boxId) {
+        const box = document.getElementById(boxId);
+        if (!box || box.style.display === 'none') return;
 
-    function addAddressToList(title, lat, lng) {
-        const wasRouteBuilt = isRouteCurrentlyBuilt;
-        clearRouteLine();
+        const options = Array.from(box.querySelectorAll('.suggestion-item[role="option"]'));
+        if (!options.length) return;
 
-        document.getElementById('address-list').appendChild(createAddressListItem(title, lat, lng));
-        map.setView([lat, lng], 13);
-        updateListState();
-        refreshInitialMarkers();
+        let index = options.findIndex((option) => option.classList.contains('is-active'));
 
-        // Если маршрут уже был построен — перестраиваем его с учетом нового адреса
-        if (wasRouteBuilt && startPoint) {
-            buildFinalRoute(false);
-        } else {
-            saveDataToLocalStorage();
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const step = event.key === 'ArrowDown' ? 1 : -1;
+            index = index === -1 ? (step === 1 ? 0 : options.length - 1)
+                : (index + step + options.length) % options.length;
+            options.forEach((option, i) => option.classList.toggle('is-active', i === index));
+            options[index].scrollIntoView({ block: 'nearest' });
+        } else if (event.key === 'Enter') {
+            event.preventDefault();
+            options[index === -1 ? 0 : index].click();
         }
     }
 
-    function updateListState() {
-        const items = document.querySelectorAll('.address-item');
-        const total = items.length;
-        const canBuildRoute = Boolean(startPoint) && total >= 1;
-        const canOptimize = Boolean(startPoint) && total >= 2;
+    document.getElementById('start-input')
+        .addEventListener('keydown', (event) => handleSuggestionKeys(event, 'start-suggestions'));
+    document.getElementById('address-input')
+        .addEventListener('keydown', (event) => handleSuggestionKeys(event, 'suggestions'));
 
-        document.getElementById('count').textContent = `${total} gavėjų`;
-        document.getElementById('route-btn').disabled = !canBuildRoute || isOptimizing;
+    // --- Sąrašo įklijavimas ---
 
-        const optimizeBtn = document.getElementById('optimize-btn');
-        if (optimizeBtn) {
-            optimizeBtn.hidden = !canOptimize;
-            optimizeBtn.disabled = !canOptimize || isOptimizing;
-        }
+    let importAbortController = null;
 
-        items.forEach((item, index) => {
-            const select = item.querySelector('.position-select');
-            select.innerHTML = '';
-            for (let i = 1; i <= total; i++) {
-                let opt = document.createElement('option');
-                opt.value = i; opt.textContent = i;
-                if (i === (index + 1)) opt.selected = true;
-                select.appendChild(opt);
-            }
-        });
-    }
-    // Nauja funkcija: Visiškas Starto pozicijos (A taško) pašalinimas
-    function deleteStartPoint() {
-        if (confirm("Ar tikrai norite pašalinti starto poziciją (A tašką)?")) {
-            // 1. Стираем линию маршрута с карты, так как без старта его быть не может
-            clearRouteLine();
-            
-            // 2. Сбрасываем переменную старта в null
-            startPoint = null;
-            
-            // 3. Прячем блок отображения на панели и очищаем текст
-            document.getElementById('start-point-display').style.display = 'none';
-            document.getElementById('start-point-text').textContent = '';
-
-            // 4. Сбрасываем GPS-кнопку в исходное состояние
-            resetGpsButton();
-
-            // 5. Обновляем счетчики и блокируем кнопку "Sukurti maršrutą"
-            updateListState();
-            
-            // 6. Перерисовываем маркеры на карте (останутся только точки доставки)
-            refreshInitialMarkers();
-            
-            // 7. Сохраняем пустой старт в память браузера (localStorage)
-            saveDataToLocalStorage();
-        }
+    function openBulkDialog() {
+        const dialog = document.getElementById('bulk-dialog');
+        const status = document.getElementById('bulk-status');
+        status.hidden = true;
+        status.textContent = '';
+        dialog.showModal();
+        setTimeout(() => document.getElementById('bulk-input').focus(), 60);
     }
 
-    function changePosition(selectElement) {
-        const wasRouteBuilt = isRouteCurrentlyBuilt;
-        clearRouteLine();
-        const itemToMove = selectElement.closest('.address-item');
-        const targetPosition = parseInt(selectElement.value) - 1;
-        const listContainer = document.getElementById('address-list');
-        
-        listContainer.removeChild(itemToMove);
-        const currentItems = document.querySelectorAll('.address-item');
-        
-        if (targetPosition >= currentItems.length) {
-            listContainer.appendChild(itemToMove);
-        } else {
-            listContainer.insertBefore(itemToMove, currentItems[targetPosition]);
-        }
-        updateListState();
-        refreshInitialMarkers();
-        
-        // Если маршрут уже был на экране, автоматически перестраиваем его с учетом нового порядка
-        if (wasRouteBuilt && startPoint) {
-            buildFinalRoute(false);
-        } else {
-            saveDataToLocalStorage();
-        }
+    function closeBulkDialog() {
+        if (importAbortController) importAbortController.abort();
+        document.getElementById('bulk-dialog').close();
     }
 
-    function deleteItem(buttonElement) {
-        if (!confirm("Ar tikrai norite pašalinti šį adresą iš maršruto?")) return;
-
-        const wasRouteBuilt = isRouteCurrentlyBuilt;
-        clearRouteLine();
-        buttonElement.closest('.address-item').remove();
-        updateListState();
-        refreshInitialMarkers();
-
-        if (wasRouteBuilt && startPoint && hasDeliveryPoints()) {
-            buildFinalRoute(false);
-        } else {
-            saveDataToLocalStorage();
-        }
+    // "1. Pylimo 20" / "2) Gedimino 9" / "- Vokiečių 4" -> be numeracijos
+    function parseBulkLines(text) {
+        return String(text || '')
+            .split(/\r?\n/)
+            .map((line) => line.replace(/^\s*(?:\d{1,3}\s*[.)]|[-•*])\s*/, '').trim())
+            .filter((line) => line.length >= 3);
     }
 
-    // Функция удаления адреса при клике на кнопку внутри маркера на карте
-    function deleteItemByIndex(index) {
-        const items = document.querySelectorAll('.address-item');
-        if (!items[index]) return;
+    async function importBulkAddresses(event) {
+        event.preventDefault();
+        if (isImporting) return;
 
-        if (!confirm("Ar tikrai norite pašalinti šį adresą iš maršruto?")) return;
+        const textarea = document.getElementById('bulk-input');
+        const status = document.getElementById('bulk-status');
+        const submit = document.getElementById('bulk-submit');
+        const lines = parseBulkLines(textarea.value);
 
-        const wasRouteBuilt = isRouteCurrentlyBuilt;
-        clearRouteLine();
-        items[index].remove(); // Удаляем элемент из HTML-списка
-        updateListState();
-        refreshInitialMarkers();
-
-        if (wasRouteBuilt && startPoint && hasDeliveryPoints()) {
-            buildFinalRoute(false);
-        } else {
-            saveDataToLocalStorage();
-        }
-    }
-
-    function refreshInitialMarkers() {
-    initialMarkersGroup.clearLayers();
-    if (startPoint) {
-        const startIcon = createNumberIcon('S', 'start-marker');
-        const popupContent = `
-            <div class="info-popup">
-                <div class="info-popup__eyebrow">Maršruto pradžia</div>
-                <div class="info-popup__title">${escapeHtml(startPoint.title)}</div>
-            </div>
-        `;
-        L.marker([startPoint.lat, startPoint.lng], { icon: startIcon }).addTo(initialMarkersGroup).bindPopup(popupContent, popupOptions());
-    }
-    
-    document.querySelectorAll('.address-item').forEach((item, index) => {
-        const lat = parseFloat(item.getAttribute('data-lat'));
-        const lng = parseFloat(item.getAttribute('data-lng'));
-        const title = item.getAttribute('data-title');
-        
-        const numberIcon = createNumberIcon(index + 1);
-        
-        const googleMapsUrl = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
-        
-        // ОБНОВЛЕНО: Добавлена кнопка "Pašalinti adresą" (Удалить адрес), которая вызывает новую функцию deleteItemByIndex
-        const popupContent = `
-            <div class="info-popup">
-                <div class="info-popup__eyebrow">Gavėjas ${index + 1}</div>
-                <div class="info-popup__title">${escapeHtml(title)}</div>
-                <div class="info-popup__meta">${lat.toFixed(4)}, ${lng.toFixed(4)}</div>
-                <a class="info-popup__btn" href="${googleMapsUrl}" target="_blank" rel="noopener">Google Maps</a>
-                <button class="info-popup__btn info-popup__btn--danger" onclick="deleteItemByIndex(${index})">Pašalinti adresą</button>
-            </div>
-        `;
-        
-        L.marker([lat, lng], { icon: numberIcon }).addTo(initialMarkersGroup).bindPopup(popupContent, popupOptions());
-    });
-}
-
-    // Nuima maršruto liniją ir žymeklius, bet neliečia sąrašo
-    function clearRouteDrawing() {
-        routeRequestId++;
-        if (routeLineLayer !== null) {
-            map.removeLayer(routeLineLayer);
-            routeLineLayer = null;
-        }
-        routeMarkersGroup.clearLayers();
-        initialMarkersGroup.clearLayers();
-        isRouteCurrentlyBuilt = false;
-        hideRouteSummary();
-    }
-
-    function clearRouteLine() {
-        clearRouteDrawing();
-        refreshInitialMarkers();
-        saveDataToLocalStorage(); // Išsaugome faktą, kad maršrutas srušytas
-    }
-
-    // Открывает весь маршрут (старт + все адреса) в Google Maps для навигации
-    function openRouteInGoogleMaps() {
-        if (!startPoint) return;
-
-        const points = [];
-        document.querySelectorAll('.address-item').forEach(item => {
-            const lat = toFiniteNumber(item.getAttribute('data-lat'));
-            const lng = toFiniteNumber(item.getAttribute('data-lng'));
-            if (lat !== null && lng !== null) points.push({ lat, lng });
-        });
-
-        if (points.length === 0) return;
-
-        let targets = points;
-        if (targets.length > MAX_GOOGLE_WAYPOINTS + 1) {
-            targets = targets.slice(0, MAX_GOOGLE_WAYPOINTS + 1);
-            alert(`Google Maps leidžia iki ${MAX_GOOGLE_WAYPOINTS} tarpinių taškų. Atidaromas pirmųjų ${targets.length} adresų maršrutas.`);
-        }
-
-        const destination = targets[targets.length - 1];
-        const waypoints = targets.slice(0, -1);
-
-        let url = 'https://www.google.com/maps/dir/?api=1&travelmode=driving'
-            + `&origin=${startPoint.lat},${startPoint.lng}`
-            + `&destination=${destination.lat},${destination.lng}`;
-
-        if (waypoints.length > 0) {
-            url += `&waypoints=${waypoints.map(point => `${point.lat},${point.lng}`).join('|')}`;
-        }
-
-        window.open(url, '_blank', 'noopener');
-    }
-
-    // ИЗМЕНЕНИЕ: Добавлен аргумент shouldScroll (по умолчанию true), чтобы страница не прыгала при автозагрузке
-    // Sudaro maršrutą per HeiGIT (openrouteservice) Directions API
-    async function buildFinalRoute(shouldScroll = true) {
-        if (!startPoint) return false;
-
-        clearRouteDrawing();
-        const requestId = routeRequestId;
-
-        const startIcon = createNumberIcon('S', 'start-marker');
-
-        // Кнопка для старта на проложенном маршруте
-        const startGpsUrl = `https://www.google.com/maps/dir/?api=1&destination=${startPoint.lat},${startPoint.lng}`;
-        const startPopup = `
-            <div class="info-popup">
-                <div class="info-popup__eyebrow">Maršruto pradžia</div>
-                <div class="info-popup__title">${escapeHtml(startPoint.title)}</div>
-                <a class="info-popup__btn" href="${startGpsUrl}" target="_blank" rel="noopener">Google Maps</a>
-            </div>
-        `;
-        L.marker([startPoint.lat, startPoint.lng], { icon: startIcon }).addTo(routeMarkersGroup).bindPopup(startPopup, popupOptions());
-
-        const coordinates = [[startPoint.lng, startPoint.lat]];
-
-        document.querySelectorAll('.address-item').forEach((item, index) => {
-            const lat = parseFloat(item.getAttribute('data-lat'));
-            const lng = parseFloat(item.getAttribute('data-lng'));
-            const title = item.getAttribute('data-title');
-            coordinates.push([lng, lat]);
-
-            const numberIcon = createNumberIcon(index + 1);
-
-            const addressGpsUrl = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
-
-            const addressPopup = `
-                <div class="info-popup">
-                    <div class="info-popup__eyebrow">Gavėjas ${index + 1}</div>
-                    <div class="info-popup__title">${escapeHtml(title)}</div>
-                    <div class="info-popup__meta">${lat.toFixed(4)}, ${lng.toFixed(4)}</div>
-                    <a class="info-popup__btn" href="${addressGpsUrl}" target="_blank" rel="noopener">Google Maps</a>
-                    <button class="info-popup__btn info-popup__btn--danger" onclick="deleteItemByIndex(${index})">Pašalinti adresą</button>
-                </div>
-            `;
-            L.marker([lat, lng], { icon: numberIcon }).addTo(routeMarkersGroup).bindPopup(addressPopup, popupOptions());
-        });
-
-        const key = getOrsKey();
-        if (!key) {
-            showRouteSummaryMessage('Įveskite HeiGIT API raktą, kad būtų apskaičiuotas maršrutas.');
-            saveDataToLocalStorage();
-            openSettingsDialog('Norint apskaičiuoti maršrutą, įveskite HeiGIT API raktą.');
-            return false;
-        }
-
-        showRouteSummaryMessage('Skaičiuojamas maršrutas…');
-
-        try {
-            const feature = await fetchOrsDirections(coordinates, key);
-            if (requestId !== routeRequestId) return false;
-
-            drawRouteOnMap(feature);
-
-            const summary = feature.properties && feature.properties.summary;
-            if (summary && Number.isFinite(summary.distance) && Number.isFinite(summary.duration)) {
-                showRouteSummary(summary.distance, summary.duration);
-            } else {
-                showRouteSummaryMessage('Maršrutas sukurtas, bet nepavyko gauti jo santraukos.');
-            }
-
-            isRouteCurrentlyBuilt = true;
-            saveDataToLocalStorage();
-
-            if (shouldScroll && window.innerWidth <= 768) {
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-            }
-            return true;
-        } catch (error) {
-            if (requestId !== routeRequestId) return false;
-            console.warn('[ORS] Maršruto klaida:', error);
-            showRouteSummaryMessage(describeOrsFailure(
-                error,
-                'Nepavyko apskaičiuoti maršruto. Patikrinkite interneto ryšį ir bandykite dar kartą.'
-            ));
-            isRouteCurrentlyBuilt = false;
-            saveDataToLocalStorage();
-            return false;
-        }
-    }
-
-    // HeiGIT Optimization (VROOM): sudėlioja adresus optimalia tvarka ir perbraižo maršrutą
-    async function optimizeRoute() {
-        if (isOptimizing || !startPoint) return;
-
-        const items = Array.from(document.querySelectorAll('.address-item'));
-        if (items.length < 2) return;
-
-        const key = getOrsKey();
-        if (!key) {
-            openSettingsDialog('Norint apskaičiuoti optimalų maršrutą, įveskite HeiGIT API raktą.');
+        if (!lines.length) {
+            status.hidden = false;
+            status.textContent = 'Įklijuokite bent vieną adresą.';
             return;
         }
 
-        const jobs = items.map((item, index) => ({
-            id: index,
-            location: [
-                toFiniteNumber(item.getAttribute('data-lng')),
-                toFiniteNumber(item.getAttribute('data-lat'))
-            ]
-        })).filter((job) => job.location[0] !== null && job.location[1] !== null);
+        isImporting = true;
+        importAbortController = new AbortController();
+        const { signal } = importAbortController;
+        submit.disabled = true;
+        textarea.readOnly = true;
+        status.hidden = false;
+        status.classList.remove('is-error');
 
-        if (jobs.length < 2) return;
+        const notFound = [];
+        let added = 0;
+        let duplicates = 0;
 
-        setOptimizingState(true);
-
-        try {
-            const response = await fetch(`${ORS_BASE_URL}/optimization`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': key,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    jobs: jobs,
-                    vehicles: [{
-                        id: 0,
-                        profile: ORS_PROFILE,
-                        start: [startPoint.lng, startPoint.lat]
-                    }]
-                })
-            });
-
-            if (!response.ok) throw new Error(await describeOrsError(response));
-
-            const data = await response.json();
-            if (!data || data.code !== 0) throw new Error('HeiGIT negalėjo suplanuoti optimalaus maršruto.');
-
-            const route = Array.isArray(data.routes) ? data.routes[0] : null;
-            const order = route && Array.isArray(route.steps)
-                ? route.steps.filter((step) => step.type === 'job').map((step) => step.job)
-                : [];
-
-            if (order.length < 2) throw new Error('HeiGIT negrąžino optimizuotos tvarkos.');
-
-            if (Array.isArray(data.unassigned) && data.unassigned.length > 0) {
-                console.warn('[ORS] Nepriskirti adresai:', data.unassigned);
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            status.textContent = `Ieškoma ${i + 1} / ${lines.length}: ${line}`;
+            try {
+                const { items } = await searchInServiceArea(line, signal);
+                const best = items[0];
+                if (!best) {
+                    notFound.push(line);
+                    continue;
+                }
+                const result = addAddressToList(best.label, best.lat, best.lng, { silent: true });
+                if (result === 'added') added++;
+                else duplicates++;
+            } catch (error) {
+                if (error.name === 'AbortError' || signal.aborted) break;
+                notFound.push(line);
             }
+        }
 
-            applyOptimizedOrder(order);
-            await buildFinalRoute(true);
-        } catch (error) {
-            console.warn('[ORS] Optimizavimo klaida:', error);
-            showRouteSummaryMessage(describeOrsFailure(
-                error,
-                'Nepavyko apskaičiuoti optimalaus maršruto.'
-            ));
-        } finally {
-            setOptimizingState(false);
+        isImporting = false;
+        importAbortController = null;
+        submit.disabled = false;
+        textarea.readOnly = false;
+        if (signal.aborted) return;
+
+        if (added) fitMapToPoints();
+        textarea.value = notFound.join('\n');
+
+        const parts = [`Pridėta: ${added}`];
+        if (duplicates) parts.push(`jau buvo sąraše: ${duplicates}`);
+        if (notFound.length) {
+            parts.push(`nerasta: ${notFound.length}`);
+            status.textContent = `${parts.join(', ')}. Nerastus adresus pataisykite žemiau ir spauskite „Pridėti“ dar kartą.`;
+            status.classList.add('is-error');
+        } else {
+            document.getElementById('bulk-dialog').close();
+            showToast(`${parts.join(', ')}.`, 3500);
         }
     }
 
-    function applyOptimizedOrder(order) {
-        const listContainer = document.getElementById('address-list');
-        const items = Array.from(document.querySelectorAll('.address-item'));
-        const ordered = [];
+    // --- Nustatymų langas ---
 
-        order.forEach((jobId) => {
-            const item = items[jobId];
-            if (item && !ordered.includes(item)) ordered.push(item);
+    function closeDialogOnBackdrop(dialog, onClose) {
+        dialog.addEventListener('click', (event) => {
+            if (event.target === dialog) onClose();
         });
-
-        // Adresai, kurių optimizatorius nepriskyrė, lieka sąrašo gale
-        items.forEach((item) => {
-            if (!ordered.includes(item)) ordered.push(item);
-        });
-
-        ordered.forEach((item) => listContainer.appendChild(item));
-
-        updateListState();
-        refreshInitialMarkers();
-        saveDataToLocalStorage();
     }
 
-    function setOptimizingState(busy) {
-        isOptimizing = busy;
-        document.body.classList.toggle('is-busy', busy);
-        updateListState();
+    closeDialogOnBackdrop(document.getElementById('settings-dialog'), closeSettingsDialog);
+    closeDialogOnBackdrop(document.getElementById('bulk-dialog'), closeBulkDialog);
+    document.getElementById('settings-form').addEventListener('submit', saveOrsKey);
+    document.getElementById('bulk-form').addEventListener('submit', importBulkAddresses);
 
-        const btn = document.getElementById('optimize-btn');
-        const label = btn ? btn.querySelector('.btn-text') : null;
-        if (!btn) return;
+    // --- Tempimas sąraše ---
 
-        btn.classList.toggle('is-loading', busy);
-        btn.setAttribute('aria-busy', String(busy));
-        if (label) label.textContent = busy ? 'Skaičiuojama…' : 'Optimalus maršrutas';
-    }
+    Sortable.create(document.getElementById('address-list'), {
+        handle: '.drag-handle',
+        animation: 150,
+        onEnd: afterListChange
+    });
 
     // Пошаговое управление GPS: 1-й клик (Старт), 2-й клик (LIVE), 3-й клик (Выключение)
     // Пошаговое управление GPS (Строго 1 нажатие = 1 действие)
@@ -1641,7 +1903,7 @@ function findMyLocation() {
                 (position) => {
                     const lat = position.coords.latitude;
                     const lng = position.coords.longitude;
-                    const title = `Mano vieta (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+                    const title = 'Mano vieta';
                     
                     setStartPoint(title, lat, lng);
                     
@@ -1668,7 +1930,7 @@ function findMyLocation() {
                     const lng = position.coords.longitude;
                     const accuracy = Number.isFinite(position.coords.accuracy) ? position.coords.accuracy : null;
                     
-                    // Переводим кнопку в режим LIVE (Зеленая)
+                    lastGpsPosition = { lat, lng, at: Date.now() };
                     setGpsButtonState('live');
 
                     // Круг точности GPS
@@ -1706,10 +1968,15 @@ function findMyLocation() {
                     }
                 },
                 (error) => {
+                    // Laikinas signalo praradimas (tunelis, pastatai) neturi išjungti LIVE režimo
+                    if (error.code === error.TIMEOUT || error.code === error.POSITION_UNAVAILABLE) {
+                        console.warn('[GPS] Laikinai nėra signalo:', error.message);
+                        return;
+                    }
                     resetGpsButton();
                     handleGpsError(error);
                 },
-                { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+                { enableHighAccuracy: true, timeout: 20000, maximumAge: 2000 }
             );
 
             // МГНОВЕННО переводим состояние кнопки в Шаг 2, 
@@ -1765,6 +2032,7 @@ function resetGpsButton() {
     }
 
     followUser = true;
+    lastGpsPosition = null;
 
     // Сбрасываем статус в ноль
     gpsState = 0;
@@ -1793,18 +2061,5 @@ function handleGpsError(error) {
         document.addEventListener(eventName, (event) => event.preventDefault(), { passive: false });
     });
 
-    // Nustatymų langas (HeiGIT API raktas)
-    const settingsDialog = document.getElementById('settings-dialog');
-    if (settingsDialog) {
-        settingsDialog.addEventListener('click', (event) => {
-            if (event.target === settingsDialog) closeSettingsDialog();
-        });
-    }
-
-    const settingsForm = document.getElementById('settings-form');
-    if (settingsForm) settingsForm.addEventListener('submit', saveOrsKey);
-
     updateSettingsButtonState();
-
-    // Инициализация загрузки сохраненных данных при старте скрипта
     loadDataFromLocalStorage();
