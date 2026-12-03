@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Pagrindinė ikona (be suapvalinimo) – iš jos generuojami PNG -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#17a596"/>
+      <stop offset="1" stop-color="#0c6b63"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <g id="art">
+    <path d="M128 420H340A60 60 0 0 0 340 300H172A60 60 0 0 1 172 180H352" fill="none" stroke="#ffffff" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="128" cy="420" r="34" fill="#ffffff"/>
+    <circle cx="128" cy="420" r="14" fill="#0f766e"/>
+    <path d="M372 190C350 162 316 142 316 112A56 56 0 1 1 428 112C428 142 394 162 372 190Z" fill="#fb923c" stroke="#0e7068" stroke-width="10" stroke-linejoin="round"/>
+    <circle cx="372" cy="112" r="20" fill="#ffffff"/>
+  </g>
+</svg>

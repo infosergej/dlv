@@ -4,7 +4,7 @@
 //    (kad po atnaujinimo HTML ir script.js visada būtų tos pačios versijos)
 //  - CDN bibliotekos -> stale-while-revalidate
 //  - žemėlapio plytelės -> talpykla pirmiausia (ribotas kiekis)
-const CACHE_VERSION = 'v16';
+const CACHE_VERSION = 'v17';
 const SHELL_CACHE = `marsrutas-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `marsrutas-runtime-${CACHE_VERSION}`;
 const TILE_CACHE = `marsrutas-tiles-${CACHE_VERSION}`;
@@ -19,7 +19,8 @@ const SHELL_ASSETS = [
   './favicon.png',
   './icon-192.png',
   './icon-512.png',
-  './icon-maskable-512.png'
+  './icon-maskable-512.png',
+  './apple-touch-icon.png'
 ];
 
 // Kiekvienas failas cache'inamas atskirai: vienas nepavykęs neturi sugriauti viso įdiegimo
