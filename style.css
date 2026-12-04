@@ -1538,6 +1538,102 @@ body.is-busy .next-stop {
     #gps-btn { bottom: calc(28px + var(--safe-bottom)); }
 }
 
+.mobile-only { display: none; }
+
+/* =========================================================
+   TELEFONAS – erdvesnis išdėstymas
+   Visa panelė slenka kaip vienas sąrašas, apatiniai mygtukai prilipę apačioje.
+   ========================================================= */
+
+@media (max-width: 768px) {
+    /* Fonas po panele tokios pat spalvos – jei iPhone palieka juostą apačioje, jos nesimato */
+    html,
+    body { background: var(--panel); }
+
+    .mobile-only { display: grid; }
+
+    #sidebar {
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .sidebar-body {
+        flex: none;
+        min-height: auto;
+        overflow: visible;
+    }
+
+    .btn-container {
+        position: sticky;
+        bottom: 0;
+        z-index: 5;
+        margin-top: auto;
+        box-shadow: 0 -10px 18px -14px rgba(0, 0, 0, 0.35);
+    }
+
+    /* Antraštė kompaktiškesnė: „Naujas maršrutas“ – tik ikona */
+    .chip-btn {
+        width: 40px;
+        height: 40px;
+        padding: 0;
+        justify-content: center;
+        border-radius: 12px;
+    }
+
+    .chip-btn .chip-text { display: none; }
+    .chip-btn .icon { width: 18px; height: 18px; }
+    .head-actions { gap: 6px; }
+
+    .progress { padding-bottom: 14px; }
+
+    .next-stop {
+        margin-bottom: 14px;
+        padding: 12px;
+    }
+
+    .next-stop__title { font-size: 16px; }
+
+    .block { padding-top: 16px; }
+
+    /* Maršruto santrauka – viena eilutė */
+    .route-summary {
+        margin-bottom: 8px;
+        font-size: 14px;
+    }
+
+    #route-summary-text small { display: none; }
+
+    /* Režimas be žemėlapio */
+    body.map-hidden #map,
+    body.map-hidden #gps-btn,
+    body.map-hidden #toggle-sidebar-btn { display: none; }
+
+    body.map-hidden #sidebar {
+        margin-top: 0;
+        border-radius: 0;
+        box-shadow: none;
+    }
+
+    body.map-hidden .panel-head {
+        padding-top: calc(12px + var(--safe-top));
+    }
+
+    body.map-hidden .panel-head::before { display: none; }
+
+    body.map-hidden::after { display: none; }
+
+    body.map-hidden #map-toggle-btn {
+        background: var(--accent-soft);
+        color: var(--accent-text);
+    }
+
+    body.map-hidden .toast {
+        top: auto;
+        bottom: calc(90px + var(--safe-bottom));
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

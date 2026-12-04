@@ -842,7 +842,25 @@
 
     // --- Meniu ---
 
+    // Telefone: paslėpti žemėlapį ir rodyti tik sąrašą
+    function setMapHidden(hidden) {
+        document.body.classList.toggle('map-hidden', hidden);
+        if (hidden) document.body.classList.remove('sidebar-hidden');
+        const btn = document.getElementById('map-toggle-btn');
+        const label = hidden ? 'Rodyti žemėlapį' : 'Slėpti žemėlapį';
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+        btn.setAttribute('aria-pressed', String(hidden));
+        try { localStorage.setItem('adpakas_map_hidden', hidden ? '1' : '0'); } catch (error) { /* nesvarbu */ }
+        if (!hidden) setTimeout(() => map.invalidateSize(), 60);
+    }
+
+    function toggleMap() {
+        setMapHidden(!document.body.classList.contains('map-hidden'));
+    }
+
     function toggleSidebar() {
+        document.body.classList.remove('map-hidden');
         const isHidden = document.body.classList.toggle('sidebar-hidden');
         const btn = document.getElementById('toggle-sidebar-btn');
         const label = btn.querySelector('.btn-label');
@@ -897,6 +915,11 @@
         const clearBtn = document.getElementById('settings-clear-btn');
 
         input.value = getOrsKey();
+        const diag = document.getElementById('screen-diag');
+        if (diag) {
+            diag.textContent = `${window.innerWidth}×${window.innerHeight}, ekranas ${screen.width}×${screen.height}`
+                + (navigator.standalone === true ? ', programa' : ', naršyklė');
+        }
         status.hidden = !message;
         status.textContent = message || '';
         clearBtn.hidden = !getOrsKey();
@@ -2074,4 +2097,7 @@ function handleGpsError(error) {
     }
 
     updateSettingsButtonState();
+    try {
+        if (localStorage.getItem('adpakas_map_hidden') === '1') setMapHidden(true);
+    } catch (error) { /* nesvarbu */ }
     loadDataFromLocalStorage();

@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>Maršruto planavimo sistema ADPAKAS</title>
     <meta name="description" content="Maršrutų planavimo įrankis kurjeriams: adresų sąrašas, maršruto sudarymas ir GPS navigacija." />
-    <meta name="theme-color" content="#f3f2ee" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#111513" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#151a18" media="(prefers-color-scheme: dark)" />
     <meta name="color-scheme" content="light dark" />
 
     <link rel="icon" type="image/svg+xml" href="favicon.svg?v=2" />
@@ -15,10 +15,10 @@
     <link rel="manifest" href="manifest.json" />
 
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="style.css?v=18">
+    <link rel="stylesheet" href="style.css?v=19">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js" defer></script>
-    <script src="script.js?v=18" defer></script>
+    <script src="script.js?v=19" defer></script>
 
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -42,6 +42,7 @@
         <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" /></symbol>
         <symbol id="i-paste" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1" /><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2" /><path d="M8.5 12h7M8.5 16h5" /></symbol>
         <symbol id="i-plus-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" /><path d="M14 3v5h5M12 11v6M9 14h6" /></symbol>
+        <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3.5 6v14L9 18l6 2 5.5-2V4L15 6 9 4Z" /><path d="M9 4v14M15 6v14" /></symbol>
         <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" /></symbol>
     </svg>
 
@@ -64,9 +65,12 @@
                 </div>
             </div>
             <div class="head-actions">
+                <button id="map-toggle-btn" class="icon-btn mobile-only" type="button" onclick="toggleMap()" title="Slėpti žemėlapį" aria-label="Slėpti žemėlapį" aria-pressed="false">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#i-map"></use></svg>
+                </button>
                 <button id="new-route-btn" class="chip-btn" type="button" onclick="startNewRoute()" title="Išvalyti sąrašą ir pradėti naują maršrutą" disabled>
                     <svg class="icon icon-sm" aria-hidden="true"><use href="#i-plus-file"></use></svg>
-                    <span>Naujas maršrutas</span>
+                    <span class="chip-text">Naujas maršrutas</span>
                 </button>
                 <button id="settings-btn" class="icon-btn" type="button" onclick="openSettingsDialog()" title="HeiGIT API raktas" aria-label="HeiGIT API raktas">
                     <svg class="icon icon-sm" aria-hidden="true"><use href="#i-key"></use></svg>
@@ -206,7 +210,7 @@
             <input id="ors-key-input" class="search-input dialog-input" type="password" autocomplete="off" spellcheck="false" placeholder="Įklijuokite raktą…">
 
             <p class="dialog-hint">Raktas saugomas tik šioje naršyklėje (localStorage). Jis siunčiamas tik į api.heigit.org.</p>
-            <p class="dialog-hint dialog-version">Programos versija: 18</p>
+            <p class="dialog-hint dialog-version">Programos versija: 19 · <span id="screen-diag"></span></p>
             <p id="settings-status" class="dialog-status is-error" role="status" aria-live="polite" hidden></p>
 
             <div class="dialog-actions">
