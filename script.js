@@ -98,6 +98,7 @@
     let accuracyCircle = null;
     let followUser = true;         // Ar žemėlapis seka automobilį
     let lastGpsPosition = null;    // Paskutinė LIVE pozicija { lat, lng, at }
+    let gpsOrigin = null;          // Vienkartinė GPS vieta, kai startas nenurodytas { lat, lng, at }
     let searchAbortController = null;
     let toastTimer = null;
 
@@ -253,7 +254,43 @@
         }
 
         if (startPoint) return { lat: startPoint.lat, lng: startPoint.lng, label: startPoint.title };
+        if (gpsOrigin) return { lat: gpsOrigin.lat, lng: gpsOrigin.lng, label: 'Mano vieta (GPS)' };
         return null;
+    }
+
+    function getCurrentPositionOnce() {
+        return new Promise((resolve, reject) => {
+            if (!navigator.geolocation) {
+                reject(new Error('GPS nepalaikomas'));
+                return;
+            }
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+                enableHighAccuracy: true,
+                timeout: 12000,
+                maximumAge: 30000
+            });
+        });
+    }
+
+    // Kai startas nenurodytas – maršrutas skaičiuojamas nuo dabartinės GPS vietos
+    async function resolveRouteOrigin() {
+        const live = gpsState === 2 && lastGpsPosition && Date.now() - lastGpsPosition.at < 120000;
+        if (!startPoint && !live) {
+            try {
+                const position = await getCurrentPositionOnce();
+                gpsOrigin = {
+                    lat: position.coords.latitude,
+                    lng: position.coords.longitude,
+                    at: Date.now()
+                };
+                renderMarkers();
+                return { lat: gpsOrigin.lat, lng: gpsOrigin.lng, label: 'Mano vieta (GPS)' };
+            } catch (error) {
+                console.warn('[GPS] Nepavyko nustatyti vietos:', error);
+                // Toliau – paskutinis pristatytas adresas arba ankstesnė GPS vieta
+            }
+        }
+        return routeOrigin();
     }
 
     function updateListState() {
@@ -262,7 +299,6 @@
         const pending = items.filter((item) => !isItemDone(item));
         const doneCount = total - pending.length;
         const nextItem = pending[0] || null;
-        const hasOrigin = Boolean(routeOrigin());
 
         // Eilutės: numeris, būsena, pozicijos pasirinkimas
         items.forEach((item, index) => {
@@ -308,16 +344,17 @@
         }
 
         // Mygtukai
-        const canBuild = hasOrigin && pending.length >= 1;
+        // Starto nėra – bus naudojama GPS vieta, todėl pakanka bent vieno adreso
+        const canBuild = pending.length >= 1;
         const routeBtn = document.getElementById('route-btn');
         routeBtn.disabled = !canBuild || isOptimizing;
         routeBtn.querySelector('.btn-text').textContent = isRouteCurrentlyBuilt ? 'Perskaičiuoti maršrutą' : 'Sukurti maršrutą';
 
         const optimizeBtn = document.getElementById('optimize-btn');
-        optimizeBtn.hidden = !(hasOrigin && pending.length >= 2);
+        optimizeBtn.hidden = pending.length < 2;
         optimizeBtn.disabled = isOptimizing;
 
-        document.getElementById('gmaps-route-btn').hidden = !(hasOrigin && pending.length >= 1);
+        document.getElementById('gmaps-route-btn').hidden = pending.length < 1;
         document.getElementById('new-route-btn').disabled = total === 0 || isOptimizing;
 
         const hint = document.getElementById('start-hint');
@@ -339,6 +376,19 @@
             L.marker([startPoint.lat, startPoint.lng], { icon: createNumberIcon('S', 'start-marker'), zIndexOffset: 200 })
                 .addTo(markersGroup)
                 .bindPopup(startPopup, popupOptions());
+        }
+
+        if (!startPoint && gpsOrigin && !userLocationMarker) {
+            const gpsPopup = `
+                <div class="info-popup">
+                    <div class="info-popup__eyebrow">Maršruto pradžia</div>
+                    <div class="info-popup__title">Mano vieta (GPS)</div>
+                </div>
+            `;
+            L.marker([gpsOrigin.lat, gpsOrigin.lng], {
+                icon: createNumberIcon('<svg class="icon"><use href="#i-car"></use></svg>', 'driver-marker'),
+                zIndexOffset: 200
+            }).addTo(markersGroup).bindPopup(gpsPopup, popupOptions());
         }
 
         const items = getItems();
@@ -440,11 +490,7 @@
         document.querySelector('.start-input-box').hidden = false;
         if (gpsState === 1) resetGpsButton();
 
-        if (isRouteCurrentlyBuilt && !routeOrigin()) {
-            clearRouteDrawing();
-        }
         afterListChange();
-        document.getElementById('start-input').focus();
     }
 
     function changePosition(selectElement) {
@@ -611,9 +657,7 @@
     // Sudaro maršrutą per HeiGIT Directions API: nuo routeOrigin() per visus nepristatytus adresus
     async function buildFinalRoute(shouldFit = true) {
         clearTimeout(routeRebuildTimer);
-        const origin = routeOrigin();
-        const pending = pendingItems().map(itemPoint);
-        if (!origin || !pending.length) return false;
+        if (!pendingItems().length) return false;
 
         const key = getOrsKey();
         if (!key) {
@@ -623,6 +667,16 @@
         }
 
         const requestId = ++routeRequestId;
+        if (!startPoint) showRouteSummaryMessage('Nustatoma jūsų vieta…');
+        const origin = await resolveRouteOrigin();
+        if (requestId !== routeRequestId) return false;
+        if (!origin) {
+            showRouteSummaryMessage('Nepavyko nustatyti vietos. Leiskite naudoti GPS arba nurodykite startą.');
+            return false;
+        }
+
+        const pending = pendingItems().map(itemPoint);
+        if (!pending.length) return false;
         showRouteSummaryMessage('Skaičiuojamas maršrutas…');
 
         try {
@@ -667,15 +721,24 @@
     async function optimizeRoute() {
         if (isOptimizing) return;
 
-        const origin = routeOrigin();
-        const pending = pendingItems();
-        if (!origin || pending.length < 2) return;
+        if (pendingItems().length < 2) return;
 
         const key = getOrsKey();
         if (!key) {
             openSettingsDialog('Norint apskaičiuoti optimalų maršrutą, įveskite HeiGIT API raktą.');
             return;
         }
+
+        setOptimizingState(true);
+        const origin = await resolveRouteOrigin();
+        setOptimizingState(false);
+        if (!origin) {
+            showRouteSummaryMessage('Nepavyko nustatyti vietos. Leiskite naudoti GPS arba nurodykite startą.');
+            return;
+        }
+
+        const pending = pendingItems();
+        if (pending.length < 2) return;
 
         const jobs = pending.map((item, index) => {
             const { lat, lng } = itemPoint(item);
@@ -762,9 +825,10 @@
 
     // Atidaro likusį maršrutą Google Maps navigacijai
     function openRouteInGoogleMaps() {
-        const origin = routeOrigin();
+        // Be starto origin nenurodome – Google Maps pats naudoja dabartinę vietą
+        const origin = startPoint ? routeOrigin() : null;
         let targets = pendingItems().map(itemPoint);
-        if (!origin || !targets.length) return;
+        if (!targets.length) return;
 
         if (targets.length > MAX_GOOGLE_WAYPOINTS + 1) {
             targets = targets.slice(0, MAX_GOOGLE_WAYPOINTS + 1);
@@ -775,7 +839,7 @@
         const waypoints = targets.slice(0, -1);
 
         let url = 'https://www.google.com/maps/dir/?api=1&travelmode=driving'
-            + `&origin=${origin.lat},${origin.lng}`
+            + (origin ? `&origin=${origin.lat},${origin.lng}` : '')
             + `&destination=${destination.lat},${destination.lng}`;
         if (waypoints.length) {
             url += `&waypoints=${waypoints.map((point) => `${point.lat},${point.lng}`).join('|')}`;
@@ -835,7 +899,7 @@
         renderMarkers();
         if (startPoint || getItems().length) fitMapToPoints();
 
-        if (data && data.routeBuilt && pendingItems().length && routeOrigin() && getOrsKey()) {
+        if (data && data.routeBuilt && pendingItems().length && getOrsKey()) {
             buildFinalRoute(false);
         }
     }

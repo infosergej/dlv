@@ -622,7 +622,7 @@ body.sidebar-hidden #sidebar {
 
 .start-hint {
     margin: 8px 2px 0;
-    color: var(--next);
+    color: var(--muted-2);
     font-size: 13px;
 }
 

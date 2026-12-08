@@ -15,10 +15,10 @@
     <link rel="manifest" href="manifest.json" />
 
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="style.css?v=19">
+    <link rel="stylesheet" href="style.css?v=20">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js" defer></script>
-    <script src="script.js?v=19" defer></script>
+    <script src="script.js?v=20" defer></script>
 
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -112,7 +112,7 @@
                 </div>
                 <div class="search-container start-input-box">
                     <svg class="search-icon" aria-hidden="true"><use href="#i-pin"></use></svg>
-                    <input type="text" id="start-input" class="search-input" placeholder="Starto vieta arba spauskite GPS" autocomplete="off" enterkeyhint="go" oninput="debounceSearch(this.value, 'start')">
+                    <input type="text" id="start-input" class="search-input" placeholder="Nebūtina – be starto naudojamas GPS" autocomplete="off" enterkeyhint="go" oninput="debounceSearch(this.value, 'start')">
                     <div id="start-suggestions" class="suggestions-box" role="listbox" aria-label="Starto vietos pasiūlymai"></div>
                 </div>
                 <div id="start-point-display" class="start-point" hidden>
@@ -122,7 +122,7 @@
                         <svg class="icon icon-sm" aria-hidden="true"><use href="#i-close"></use></svg>
                     </button>
                 </div>
-                <p id="start-hint" class="start-hint" hidden>Nurodykite startą arba įjunkite GPS, kad būtų galima sudaryti maršrutą.</p>
+                <p id="start-hint" class="start-hint" hidden>Startas nenurodytas – maršrutas bus skaičiuojamas nuo jūsų dabartinės GPS vietos.</p>
             </section>
 
             <section class="block block--list">
@@ -210,7 +210,7 @@
             <input id="ors-key-input" class="search-input dialog-input" type="password" autocomplete="off" spellcheck="false" placeholder="Įklijuokite raktą…">
 
             <p class="dialog-hint">Raktas saugomas tik šioje naršyklėje (localStorage). Jis siunčiamas tik į api.heigit.org.</p>
-            <p class="dialog-hint dialog-version">Programos versija: 19 · <span id="screen-diag"></span></p>
+            <p class="dialog-hint dialog-version">Programos versija: 20 · <span id="screen-diag"></span></p>
             <p id="settings-status" class="dialog-status is-error" role="status" aria-live="polite" hidden></p>
 
             <div class="dialog-actions">
