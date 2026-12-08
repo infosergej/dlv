@@ -939,6 +939,29 @@
 
     window.addEventListener('resize', () => map.invalidateSize());
 
+    // Kol keičiasi žemėlapio aukštis (animacija), Leaflet kas kadrą perskaičiuoja dydį,
+    // kad atsiveriančioje dalyje iškart matytųsi žemėlapis, o ne tuščias plotas
+    (() => {
+        const mapElement = document.getElementById('map');
+        let resizing = false;
+        const tick = () => {
+            map.invalidateSize({ pan: false });
+            if (resizing) requestAnimationFrame(tick);
+        };
+        mapElement.addEventListener('transitionstart', (event) => {
+            if (event.target !== mapElement || event.propertyName !== 'height' || resizing) return;
+            resizing = true;
+            requestAnimationFrame(tick);
+        });
+        const stop = (event) => {
+            if (event.target !== mapElement || event.propertyName !== 'height') return;
+            resizing = false;
+            map.invalidateSize();
+        };
+        mapElement.addEventListener('transitionend', stop);
+        mapElement.addEventListener('transitioncancel', stop);
+    })();
+
     // --- HeiGIT (openrouteservice) ---
 
     function getOrsKey() {
