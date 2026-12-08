@@ -98,7 +98,6 @@
     let accuracyCircle = null;
     let followUser = true;         // Ar žemėlapis seka automobilį
     let lastGpsPosition = null;    // Paskutinė LIVE pozicija { lat, lng, at }
-    let gpsOrigin = null;          // Vienkartinė GPS vieta, kai startas nenurodytas { lat, lng, at }
     let searchAbortController = null;
     let toastTimer = null;
 
@@ -254,7 +253,6 @@
         }
 
         if (startPoint) return { lat: startPoint.lat, lng: startPoint.lng, label: startPoint.title };
-        if (gpsOrigin) return { lat: gpsOrigin.lat, lng: gpsOrigin.lng, label: 'Mano vieta (GPS)' };
         return null;
     }
 
@@ -272,22 +270,23 @@
         });
     }
 
-    // Kai startas nenurodytas – maršrutas skaičiuojamas nuo dabartinės GPS vietos
+    // Kai startas nenurodytas – GPS vieta paimama VIENĄ kartą ir išsaugoma kaip startas.
+    // Vėliau maršrutas perskaičiuojamas nuo jos, GPS iš naujo nebejungiamas.
     async function resolveRouteOrigin() {
-        const live = gpsState === 2 && lastGpsPosition && Date.now() - lastGpsPosition.at < 120000;
-        if (!startPoint && !live) {
+        if (!startPoint) {
             try {
-                const position = await getCurrentPositionOnce();
-                gpsOrigin = {
+                const live = gpsState === 2 && lastGpsPosition && Date.now() - lastGpsPosition.at < 120000;
+                const point = live ? lastGpsPosition : await getCurrentPositionOnce().then((position) => ({
                     lat: position.coords.latitude,
-                    lng: position.coords.longitude,
-                    at: Date.now()
-                };
+                    lng: position.coords.longitude
+                }));
+                applyStartPoint('Mano vieta (GPS)', point.lat, point.lng);
                 renderMarkers();
-                return { lat: gpsOrigin.lat, lng: gpsOrigin.lng, label: 'Mano vieta (GPS)' };
+                saveDataToLocalStorage();
+                showToast('Startas – jūsų dabartinė vieta (GPS)', 2500);
             } catch (error) {
                 console.warn('[GPS] Nepavyko nustatyti vietos:', error);
-                // Toliau – paskutinis pristatytas adresas arba ankstesnė GPS vieta
+                // Toliau – paskutinis pristatytas adresas
             }
         }
         return routeOrigin();
@@ -378,19 +377,6 @@
                 .bindPopup(startPopup, popupOptions());
         }
 
-        if (!startPoint && gpsOrigin && !userLocationMarker) {
-            const gpsPopup = `
-                <div class="info-popup">
-                    <div class="info-popup__eyebrow">Maršruto pradžia</div>
-                    <div class="info-popup__title">Mano vieta (GPS)</div>
-                </div>
-            `;
-            L.marker([gpsOrigin.lat, gpsOrigin.lng], {
-                icon: createNumberIcon('<svg class="icon"><use href="#i-car"></use></svg>', 'driver-marker'),
-                zIndexOffset: 200
-            }).addTo(markersGroup).bindPopup(gpsPopup, popupOptions());
-        }
-
         const items = getItems();
         const nextItem = pendingItems()[0] || null;
 
@@ -472,11 +458,17 @@
         return 'added';
     }
 
-    function setStartPoint(title, lat, lng) {
+    // Startas be žemėlapio judinimo ir maršruto perskaičiavimo
+    function applyStartPoint(title, lat, lng) {
         startPoint = { title, lat, lng };
         document.getElementById('start-point-text').textContent = title;
         document.getElementById('start-point-display').hidden = false;
         document.querySelector('.start-input-box').hidden = true;
+        updateListState();
+    }
+
+    function setStartPoint(title, lat, lng) {
+        applyStartPoint(title, lat, lng);
         map.setView([lat, lng], 14);
         afterListChange();
     }
@@ -906,36 +898,155 @@
 
     // --- Meniu ---
 
-    // Telefone: paslėpti žemėlapį ir rodyti tik sąrašą
+    // --- Šoninė panelė / telefono „užuolaida“ ---
+    // Trys būsenos: 'map' – beveik visas žemėlapis, 'normal' – pusiau, 'list' – tik sąrašas.
+    // Kompiuteryje 'map' tiesiog paslepia šoninę panelę, 'list' neturi poveikio.
+
+    function getSheetState() {
+        if (document.body.classList.contains('map-hidden')) return 'list';
+        if (document.body.classList.contains('sidebar-hidden')) return 'map';
+        return 'normal';
+    }
+
+    function setSheetState(state) {
+        document.body.classList.toggle('sidebar-hidden', state === 'map');
+        document.body.classList.toggle('map-hidden', state === 'list');
+
+        const listBtn = document.getElementById('toggle-sidebar-btn');
+        const listText = state === 'map' ? 'Rodyti sąrašą' : 'Slėpti sąrašą';
+        const listLabel = listBtn.querySelector('.btn-label');
+        if (listLabel) listLabel.textContent = listText;
+        listBtn.title = listText;
+        listBtn.setAttribute('aria-expanded', String(state !== 'map'));
+
+        const mapBtn = document.getElementById('map-toggle-btn');
+        const mapText = state === 'list' ? 'Rodyti žemėlapį' : 'Slėpti žemėlapį';
+        mapBtn.title = mapText;
+        mapBtn.setAttribute('aria-label', mapText);
+        mapBtn.setAttribute('aria-pressed', String(state === 'list'));
+
+        try { localStorage.setItem('adpakas_map_hidden', state === 'list' ? '1' : '0'); } catch (error) { /* nesvarbu */ }
+        setTimeout(() => map.invalidateSize(), 500);
+    }
+
     function setMapHidden(hidden) {
-        document.body.classList.toggle('map-hidden', hidden);
-        if (hidden) document.body.classList.remove('sidebar-hidden');
-        const btn = document.getElementById('map-toggle-btn');
-        const label = hidden ? 'Rodyti žemėlapį' : 'Slėpti žemėlapį';
-        btn.title = label;
-        btn.setAttribute('aria-label', label);
-        btn.setAttribute('aria-pressed', String(hidden));
-        try { localStorage.setItem('adpakas_map_hidden', hidden ? '1' : '0'); } catch (error) { /* nesvarbu */ }
-        if (!hidden) setTimeout(() => map.invalidateSize(), 60);
+        setSheetState(hidden ? 'list' : 'normal');
     }
 
     function toggleMap() {
-        setMapHidden(!document.body.classList.contains('map-hidden'));
+        setSheetState(getSheetState() === 'list' ? 'normal' : 'list');
     }
 
     function toggleSidebar() {
-        document.body.classList.remove('map-hidden');
-        const isHidden = document.body.classList.toggle('sidebar-hidden');
-        const btn = document.getElementById('toggle-sidebar-btn');
-        const label = btn.querySelector('.btn-label');
-        const text = isHidden ? 'Rodyti sąrašą' : 'Slėpti sąrašą';
-
-        if (label) label.textContent = text;
-        btn.title = text;
-        btn.setAttribute('aria-expanded', String(!isHidden));
-
-        setTimeout(() => map.invalidateSize({ animate: true }), 280);
+        setSheetState(getSheetState() === 'map' ? 'normal' : 'map');
     }
+
+    // Užuolaidos tempimas pirštu (tik telefone): už antraštės juostos
+    (() => {
+        const head = document.querySelector('.panel-head');
+        const mapElement = document.getElementById('map');
+        const isPhone = () => window.matchMedia('(max-width: 768px)').matches;
+
+        // Saugi apatinė zona (iPhone „Home“ juosta) pikseliais
+        const safeProbe = document.createElement('div');
+        safeProbe.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:env(safe-area-inset-bottom,0px);visibility:hidden;pointer-events:none';
+        document.body.appendChild(safeProbe);
+
+        function updateHeadHeight() {
+            document.documentElement.style.setProperty('--head-h', `${head.offsetHeight}px`);
+        }
+        updateHeadHeight();
+        window.addEventListener('resize', updateHeadHeight);
+
+        // Žemėlapio aukštis kiekvienoje būsenoje (žr. style.css)
+        function snapHeights() {
+            const total = document.body.clientHeight;
+            const share = parseFloat(getComputedStyle(document.body).getPropertyValue('--map-share')) || 40;
+            return {
+                list: 0,
+                normal: (window.innerHeight * share) / 100 + 16,
+                map: total + 16 - head.offsetHeight - safeProbe.offsetHeight
+            };
+        }
+
+        let drag = null;
+        let frame = 0;
+
+        head.addEventListener('pointerdown', (event) => {
+            if (!isPhone() || event.target.closest('button, a, input, select')) return;
+            drag = {
+                id: event.pointerId,
+                startY: event.clientY,
+                startHeight: mapElement.getBoundingClientRect().height,
+                startState: getSheetState(),
+                lastY: event.clientY,
+                lastTime: event.timeStamp,
+                velocity: 0,
+                moved: false
+            };
+            head.setPointerCapture(event.pointerId);
+        });
+
+        head.addEventListener('pointermove', (event) => {
+            if (!drag || event.pointerId !== drag.id) return;
+            const dy = event.clientY - drag.startY;
+            if (!drag.moved) {
+                if (Math.abs(dy) < 6) return;
+                drag.moved = true;
+                document.body.classList.add('sheet-dragging');
+            }
+
+            const heights = snapHeights();
+            const height = Math.min(heights.map, Math.max(0, drag.startHeight + dy));
+            mapElement.style.height = `${height}px`;
+
+            const dt = event.timeStamp - drag.lastTime;
+            if (dt > 0) drag.velocity = (event.clientY - drag.lastY) / dt;
+            drag.lastY = event.clientY;
+            drag.lastTime = event.timeStamp;
+
+            if (!frame) {
+                frame = requestAnimationFrame(() => {
+                    frame = 0;
+                    map.invalidateSize({ pan: false });
+                });
+            }
+        });
+
+        function endDrag(event) {
+            if (!drag || event.pointerId !== drag.id) return;
+            const current = drag;
+            drag = null;
+
+            if (!current.moved) {
+                // Paspaudimas ant suskleistos užuolaidos ją atidaro
+                if (current.startState === 'map') setSheetState('normal');
+                return;
+            }
+
+            const heights = snapHeights();
+            const order = ['list', 'normal', 'map']; // nuo mažiausio žemėlapio iki didžiausio
+            const height = mapElement.getBoundingClientRect().height;
+            let target;
+
+            if (Math.abs(current.velocity) > 0.45) {
+                // Greitas brūkštelėjimas – į kitą būseną ta kryptimi
+                const index = order.indexOf(current.startState) + (current.velocity > 0 ? 1 : -1);
+                target = order[Math.min(order.length - 1, Math.max(0, index))];
+            } else {
+                target = order.reduce((best, state) => {
+                    return Math.abs(heights[state] - height) < Math.abs(heights[best] - height) ? state : best;
+                }, 'normal');
+            }
+
+            document.body.classList.remove('sheet-dragging');
+            mapElement.style.height = '';
+            setSheetState(target);
+        }
+
+        head.addEventListener('pointerup', endDrag);
+        head.addEventListener('pointercancel', endDrag);
+    })();
 
     window.addEventListener('resize', () => map.invalidateSize());
 

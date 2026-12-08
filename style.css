@@ -1738,6 +1738,64 @@ body.is-busy .next-stop {
     }
 }
 
+/* =========================================================
+   TELEFONAS – tempiama užuolaida
+   'map' būsenoje apačioje lieka matoma antraštė, už kurios galima patraukti.
+   ========================================================= */
+
+@media (max-width: 768px) {
+    .panel-head {
+        touch-action: none;
+        cursor: grab;
+        -webkit-user-select: none;
+        user-select: none;
+    }
+
+    /* Rankenėlė matoma visose būsenose */
+    body.map-hidden .panel-head::before { display: block; }
+
+    body.sidebar-hidden #map {
+        height: calc(100% + 16px - var(--head-h, 72px) - var(--safe-bottom));
+    }
+
+    body.sidebar-hidden #map::after { opacity: 1; }
+
+    body.sidebar-hidden #sidebar {
+        overflow: hidden;
+        visibility: visible;
+        margin-left: 0;
+        pointer-events: auto;
+        margin-top: -16px;
+        box-shadow:
+            0 -1px 0 rgba(255, 255, 255, 0.06),
+            0 -18px 36px -20px rgba(0, 0, 0, 0.55);
+    }
+
+    body.sidebar-hidden #gps-btn {
+        top: auto;
+        bottom: calc(var(--head-h, 72px) + var(--safe-bottom) + 14px);
+    }
+
+    /* Tempiant – jokių animacijų, užuolaida seka pirštą */
+    /* Suskleistoje panelėje – tik antraštė, apatiniai mygtukai paslėpti */
+    body.sidebar-hidden .btn-container {
+        visibility: hidden;
+    }
+
+    body.sheet-dragging #map,
+    body.sheet-dragging #sidebar {
+        transition: none !important;
+    }
+
+    body.sheet-dragging .panel-head { cursor: grabbing; }
+
+    body.sheet-dragging #gps-btn,
+    body.sheet-dragging #toggle-sidebar-btn {
+        opacity: 0;
+        pointer-events: none;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
