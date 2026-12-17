@@ -15,10 +15,10 @@
     <link rel="manifest" href="manifest.json" />
 
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="style.css?v=27">
+    <link rel="stylesheet" href="style.css?v=28">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js" defer></script>
-    <script src="script.js?v=27" defer></script>
+    <script src="script.js?v=28" defer></script>
 
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -157,7 +157,7 @@
                 </div>
                 <div class="search-container delivery-input-box">
                     <svg class="search-icon" aria-hidden="true"><use href="#i-search"></use></svg>
-                    <input type="text" id="address-input" class="search-input" placeholder="Gatvė ir namo nr., pvz. Pylimo 20" autocomplete="off" enterkeyhint="enter" oninput="debounceSearch(this.value, 'delivery')">
+                    <input type="text" id="address-input" class="search-input" placeholder="Adresas arba viešbutis" autocomplete="off" enterkeyhint="enter" oninput="debounceSearch(this.value, 'delivery')">
                     <div id="suggestions" class="suggestions-box" role="listbox" aria-label="Adresų pasiūlymai"></div>
                 </div>
                 <ol id="address-list"></ol>
@@ -236,7 +236,7 @@
             <input id="ors-key-input" class="search-input dialog-input" type="password" autocomplete="off" spellcheck="false" placeholder="Įklijuokite raktą…">
 
             <p class="dialog-hint">Raktas saugomas tik šioje naršyklėje (localStorage). Jis siunčiamas tik į api.heigit.org.</p>
-            <p class="dialog-hint dialog-version">Programos versija: 27 · <span id="screen-diag"></span></p>
+            <p class="dialog-hint dialog-version">Programos versija: 28 · <span id="screen-diag"></span></p>
             <p id="settings-status" class="dialog-status is-error" role="status" aria-live="polite" hidden></p>
 
             <div class="dialog-actions">

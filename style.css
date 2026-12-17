@@ -604,6 +604,20 @@ body.sidebar-hidden #sidebar {
     cursor: default;
 }
 
+/* Įstaigos pavadinimas + adresas */
+.place-name,
+.place-address {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.place-address {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+}
+
 /* Starto vieta */
 .start-point {
     display: flex;

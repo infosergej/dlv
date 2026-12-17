@@ -92,6 +92,7 @@
     let searchTimeout = null;
     let startPoint = null;
     let endPoint = null;           // Nebūtina maršruto pabaiga { title, lat, lng }
+    const PLACE_SEPARATOR = ' · ';   // „Pavadinimas · adresas“
     const GPS_START_TITLE = 'Mano vieta (GPS)';
     const STOP_MS = 5 * 60 * 1000;   // Vidutinis sustojimas viename adrese – 5 min.
     let routeSchedule = null;        // Apytiksliai atvykimo laikai, žr. planSchedule()
@@ -191,6 +192,15 @@
 
     // --- Adresų sąrašas (DOM yra vienintelis duomenų šaltinis) ---
 
+    // Įstaigos pavadinimas – pagrindinėje eilutėje, adresas – mažesnėje po juo
+    function titleHtml(title) {
+        const text = String(title || '');
+        const index = text.indexOf(PLACE_SEPARATOR);
+        if (index === -1) return escapeHtml(text);
+        return `<span class="place-name">${escapeHtml(text.slice(0, index))}</span>`
+            + `<span class="place-address">${escapeHtml(text.slice(index + PLACE_SEPARATOR.length))}</span>`;
+    }
+
     function getItems() {
         return Array.from(document.querySelectorAll('#address-list .address-item'));
     }
@@ -224,7 +234,7 @@
             <div class="drag-handle" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-grip"></use></svg></div>
             <span class="address-num" aria-hidden="true"></span>
             <div class="address-content">
-                <div class="address-title">${escapeHtml(title)}</div>
+                <div class="address-title">${titleHtml(title)}</div>
                 <div class="address-status"></div>
             </div>
             <div class="address-actions">
@@ -349,7 +359,7 @@
         nextCard.hidden = !showNext;
         if (showNext) {
             document.getElementById('next-stop-num').textContent = String(items.indexOf(nextItem) + 1);
-            document.getElementById('next-stop-title').textContent = nextItem.dataset.title;
+            document.getElementById('next-stop-title').innerHTML = titleHtml(nextItem.dataset.title);
         }
 
         // Mygtukai
@@ -454,7 +464,7 @@
             const startPopup = `
                 <div class="info-popup">
                     <div class="info-popup__eyebrow">Maršruto pradžia</div>
-                    <div class="info-popup__title">${escapeHtml(startPoint.title)}</div>
+                    <div class="info-popup__title">${titleHtml(startPoint.title)}</div>
                     <a class="info-popup__btn" href="${navigationUrl(startPoint.lat, startPoint.lng)}" target="_blank" rel="noopener">Navigacija</a>
                 </div>
             `;
@@ -467,7 +477,7 @@
             const endPopup = `
                 <div class="info-popup">
                     <div class="info-popup__eyebrow">Maršruto pabaiga</div>
-                    <div class="info-popup__title">${escapeHtml(endPoint.title)}</div>
+                    <div class="info-popup__title">${titleHtml(endPoint.title)}</div>
                     <a class="info-popup__btn" href="${navigationUrl(endPoint.lat, endPoint.lng)}" target="_blank" rel="noopener">Navigacija</a>
                 </div>
             `;
@@ -490,7 +500,7 @@
             const popup = () => `
                 <div class="info-popup">
                     <div class="info-popup__eyebrow">Gavėjas ${index + 1}${done ? ' · pristatyta' : (isNext ? ' · kitas' : '')}${etaText(item) ? ` · ${etaText(item)}` : ''}</div>
-                    <div class="info-popup__title">${escapeHtml(title)}</div>
+                    <div class="info-popup__title">${titleHtml(title)}</div>
                     <div class="info-popup__actions">
                         <a class="info-popup__btn" href="${navigationUrl(lat, lng)}" target="_blank" rel="noopener">Navigacija</a>
                         <button class="info-popup__btn info-popup__btn--done" type="button" onclick="toggleDoneByIndex(${index})">${done ? 'Grąžinti' : 'Pristatyta'}</button>
@@ -562,7 +572,7 @@
     // Startas be žemėlapio judinimo ir maršruto perskaičiavimo
     function applyStartPoint(title, lat, lng) {
         startPoint = { title, lat, lng };
-        document.getElementById('start-point-text').textContent = title;
+        document.getElementById('start-point-text').innerHTML = titleHtml(title);
         document.getElementById('start-point-display').hidden = false;
         document.querySelector('.start-input-box').hidden = true;
         updateListState();
@@ -594,7 +604,7 @@
 
     function applyEndPoint(point) {
         endPoint = point;
-        document.getElementById('end-point-text').textContent = point ? point.title : '';
+        document.getElementById('end-point-text').innerHTML = point ? titleHtml(point.title) : '';
         document.getElementById('end-point-nav').href = point ? navigationUrl(point.lat, point.lng) : '#';
         document.getElementById('end-point-display').hidden = !point;
         document.getElementById('add-end-btn').hidden = Boolean(point);
@@ -1056,7 +1066,7 @@
             const startLng = data.startPoint ? toFiniteNumber(data.startPoint.lng) : null;
             if (startLat !== null && startLng !== null) {
                 startPoint = { title: String(data.startPoint.title || 'Startas'), lat: startLat, lng: startLng };
-                document.getElementById('start-point-text').textContent = startPoint.title;
+                document.getElementById('start-point-text').innerHTML = titleHtml(startPoint.title);
                 document.getElementById('start-point-display').hidden = false;
                 document.querySelector('.start-input-box').hidden = true;
             }
@@ -1561,7 +1571,7 @@
     function candidateTokensForSuggestions(suggestions) {
         const tokens = new Set();
         suggestions.forEach((suggestion) => {
-            const haystack = [suggestion.primary, suggestion.street, suggestion.city]
+            const haystack = [suggestion.name, suggestion.primary, suggestion.street, suggestion.city]
                 .filter(Boolean)
                 .join(' ');
             tokenizeSearch(haystack).forEach((token) => tokens.add(token));
@@ -1669,6 +1679,8 @@
 
         return {
             label,
+            // Pavadinimas atskirai – tik kai jis nėra pats adresas
+            name: street && normalizeSearchText(name) !== normalizeSearchText(parts[0]) ? name : '',
             primary: street ? (house ? `${street} ${house}` : street) : name,
             lat,
             lng,
@@ -1690,10 +1702,9 @@
         const locality = String(address.suburb || address.neighbourhood || address.village || '').trim();
         const city = String(address.city || address.town || address.municipality || '').trim();
 
+        const hasPlaceName = Boolean(name && name !== street && name !== city && name !== house);
         const parts = [];
-        if (name && name !== street && name !== city && name !== house) {
-            pushUniquePart(parts, name);
-        }
+        if (hasPlaceName && !street) pushUniquePart(parts, name);
         if (street) {
             pushUniquePart(parts, house ? `${street} ${house}` : street);
         }
@@ -1712,6 +1723,7 @@
 
         return {
             label,
+            name: hasPlaceName && street ? name : '',
             primary: street ? (house ? `${street} ${house}` : street) : (name || label),
             lat,
             lng,
@@ -1731,7 +1743,7 @@
         const queryTokens = tokenizeSearch(query);
         if (!queryTokens.length) return 0;
 
-        const haystack = [suggestion.primary, suggestion.street, suggestion.city]
+        const haystack = [suggestion.name, suggestion.primary, suggestion.street, suggestion.city]
             .filter(Boolean)
             .join(' ');
         const candidateTokens = tokenizeSearch(haystack);
@@ -1773,13 +1785,31 @@
         return score;
     }
 
+    // Ar ieškota pagal įstaigos pavadinimą (viešbutį, restoraną), o ne pagal adresą?
+    // Žodis turi atitikti pavadinimą geriau nei gatvę ar miestą.
+    function matchesPlaceName(query, suggestion) {
+        if (!suggestion.name) return false;
+        const nameTokens = tokenizeSearch(suggestion.name);
+        const addressTokens = tokenizeSearch([suggestion.primary, suggestion.city, suggestion.locality].join(' '));
+        return tokenizeSearch(query).filter(isSignificantToken).some((token) => {
+            const inName = wordMatchScore([token], nameTokens);
+            return inName >= 0.6 && inName > wordMatchScore([token], addressTokens);
+        });
+    }
+
+    // „Hotel Narutis · Pilies g. 24, Vilnius“
+    function withPlaceName(query, suggestion) {
+        if (!matchesPlaceName(query, suggestion)) return suggestion;
+        return { ...suggestion, label: `${suggestion.name}${PLACE_SEPARATOR}${suggestion.label}` };
+    }
+
     function rankSuggestions(query, suggestions) {
         const seen = new Set();
         const kept = [];
 
         return suggestions
             .filter((suggestion) => suggestion && suggestion.label)
-            .map((suggestion) => ({ suggestion, score: scoreSuggestion(query, suggestion) }))
+            .map((suggestion) => ({ suggestion: withPlaceName(query, suggestion), score: scoreSuggestion(query, suggestion) }))
             .sort((a, b) => b.score - a.score)
             .filter(({ suggestion }) => {
                 const key = [
@@ -2090,7 +2120,7 @@
 
             const label = document.createElement('span');
             label.className = 'suggestion-label';
-            label.textContent = item.label;
+            label.innerHTML = titleHtml(item.label);
             div.appendChild(label);
 
             const distance = document.createElement('span');
