@@ -91,6 +91,10 @@
     let isImporting = false;
     let searchTimeout = null;
     let startPoint = null;
+    let endPoint = null;           // Nebūtina maršruto pabaiga { title, lat, lng }
+    const GPS_START_TITLE = 'Mano vieta (GPS)';
+    const STOP_MS = 5 * 60 * 1000;   // Vidutinis sustojimas viename adrese – 5 min.
+    let routeSchedule = null;        // Apytiksliai atvykimo laikai, žr. planSchedule()
     let isRouteCurrentlyBuilt = false;
     let gpsState = 0;              // 0 – išjungta, 1 – vieta nustatyta, 2 – LIVE sekimas
     let gpsWatchId = null;
@@ -123,6 +127,7 @@
     const ORS_KEY_STORAGE = 'adpakas_ors_api_key';
 
     const ICON_CHECK = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-check"></use></svg>';
+    const ICON_FLAG = '<svg class="icon icon-sm" aria-hidden="true"><use href="#i-flag"></use></svg>';
 
     // --- Вспомогательные функции ---
 
@@ -249,7 +254,13 @@
             .sort((a, b) => Number(a.dataset.doneAt || 0) - Number(b.dataset.doneAt || 0));
         if (delivered.length) {
             const last = itemPoint(delivered[delivered.length - 1]);
-            return { lat: last.lat, lng: last.lng, label: last.title };
+            return {
+                lat: last.lat,
+                lng: last.lng,
+                label: last.title,
+                // Išvykta tada, kai adresas pažymėtas kaip pristatytas
+                departAt: Number(delivered[delivered.length - 1].dataset.doneAt) || null
+            };
         }
 
         if (startPoint) return { lat: startPoint.lat, lng: startPoint.lng, label: startPoint.title };
@@ -280,7 +291,7 @@
                     lat: position.coords.latitude,
                     lng: position.coords.longitude
                 }));
-                applyStartPoint('Mano vieta (GPS)', point.lat, point.lng);
+                applyStartPoint(GPS_START_TITLE, point.lat, point.lng);
                 renderMarkers();
                 saveDataToLocalStorage();
                 showToast('Startas – jūsų dabartinė vieta (GPS)', 2500);
@@ -307,9 +318,6 @@
             item.classList.toggle('is-next', isNext && (isRouteCurrentlyBuilt || doneCount > 0));
             item.querySelector('.address-num').textContent = String(index + 1);
 
-            const status = item.querySelector('.address-status');
-            status.textContent = done ? 'Pristatyta' : (item.classList.contains('is-next') ? 'Kitas adresas' : '');
-
             const doneBtn = item.querySelector('.done-btn');
             const doneLabel = done ? 'Grąžinti į nepristatytus' : 'Pažymėti kaip pristatytą';
             doneBtn.title = doneLabel;
@@ -326,6 +334,8 @@
                 select.appendChild(opt);
             }
         });
+
+        updateEtas();
 
         // Progresas
         document.getElementById('progress-done').textContent = String(doneCount);
@@ -360,6 +370,82 @@
         if (hint) hint.hidden = Boolean(startPoint) || total === 0;
     }
 
+    // --- Atvykimo laikai ---
+
+    // Važiavimo laikas (s) tarp gretimų taškų. Jei HeiGIT atkarpų negrąžino,
+    // bendras laikas padalijamas proporcingai atstumui tiesia linija.
+    function legDurations(feature, coordinates) {
+        const legCount = coordinates.length - 1;
+        const properties = feature.properties || {};
+        if (Array.isArray(properties.segments) && properties.segments.length === legCount) {
+            return properties.segments.map((segment) => Number(segment.duration) || 0);
+        }
+
+        const total = Number(properties.summary && properties.summary.duration) || 0;
+        const distances = [];
+        for (let i = 0; i < legCount; i++) {
+            const [fromLng, fromLat] = coordinates[i];
+            const [toLng, toLat] = coordinates[i + 1];
+            distances.push(distanceKm({ lat: fromLat, lng: fromLng }, { lat: toLat, lng: toLng }));
+        }
+        const sum = distances.reduce((a, b) => a + b, 0);
+        return distances.map((distance) => (sum ? total * distance / sum : 0));
+    }
+
+    // Atvykimas = išvykimas + važiavimas + po 5 min. kiekviename ankstesniame adrese
+    function planSchedule(items, legs, hasEnd, departAt) {
+        const now = Date.now();
+        const firstLeg = legs[0] * 1000;
+        const departure = departAt && departAt <= now && departAt + firstLeg >= now ? departAt : now;
+
+        let time = departure;
+        const arrivals = new Map();
+        items.forEach((item, index) => {
+            time += legs[index] * 1000;
+            arrivals.set(item, time);
+            time += STOP_MS;
+        });
+        if (hasEnd) time += legs[items.length] * 1000;
+
+        return { arrivals, hasEnd, finishAt: time, firstAt: departure + firstLeg, totalMs: time - departure };
+    }
+
+    // Vėluojant visi laikai pasislenka: kitas adresas negali būti praeityje
+    function scheduleDelay() {
+        return routeSchedule ? Math.max(0, Date.now() - routeSchedule.firstAt) : 0;
+    }
+
+    function formatClock(timestamp) {
+        const date = new Date(timestamp);
+        return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function etaText(item) {
+        const arrival = routeSchedule && !isItemDone(item) ? routeSchedule.arrivals.get(item) : null;
+        return arrival ? `≈ ${formatClock(arrival + scheduleDelay())}` : '';
+    }
+
+    function updateEtas() {
+        getItems().forEach((item) => {
+            const status = item.querySelector('.address-status');
+            const next = item.classList.contains('is-next') ? 'Kitas adresas' : '';
+            status.textContent = isItemDone(item) ? 'Pristatyta' : [next, etaText(item)].filter(Boolean).join(' · ');
+        });
+
+        const next = pendingItems()[0];
+        document.getElementById('next-stop-eta').textContent = next ? etaText(next) : '';
+
+        const finish = routeSchedule ? formatClock(routeSchedule.finishAt + scheduleDelay()) : '';
+        document.getElementById('end-point-eta').textContent = finish && routeSchedule.hasEnd ? `≈ ${finish}` : '';
+        const summaryFinish = document.getElementById('route-summary-finish');
+        if (summaryFinish) summaryFinish.textContent = finish;
+    }
+
+    setInterval(updateEtas, 30000);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) updateEtas();
+    });
+
     // Žymekliai žemėlapyje: startas + visi adresai (pristatyti – pilki)
     function renderMarkers() {
         markersGroup.clearLayers();
@@ -377,6 +463,19 @@
                 .bindPopup(startPopup, popupOptions());
         }
 
+        if (endPoint) {
+            const endPopup = `
+                <div class="info-popup">
+                    <div class="info-popup__eyebrow">Maršruto pabaiga</div>
+                    <div class="info-popup__title">${escapeHtml(endPoint.title)}</div>
+                    <a class="info-popup__btn" href="${navigationUrl(endPoint.lat, endPoint.lng)}" target="_blank" rel="noopener">Navigacija</a>
+                </div>
+            `;
+            L.marker([endPoint.lat, endPoint.lng], { icon: createNumberIcon(ICON_FLAG, 'end-marker'), zIndexOffset: 190 })
+                .addTo(markersGroup)
+                .bindPopup(endPopup, popupOptions());
+        }
+
         const items = getItems();
         const nextItem = pendingItems()[0] || null;
 
@@ -387,9 +486,10 @@
             const extraClass = done ? 'is-done' : (isNext ? 'is-next' : '');
             const label = done ? ICON_CHECK : String(index + 1);
 
-            const popup = `
+            // Funkcija – kad atidarius būtų rodomas naujausias atvykimo laikas
+            const popup = () => `
                 <div class="info-popup">
-                    <div class="info-popup__eyebrow">Gavėjas ${index + 1}${done ? ' · pristatyta' : (isNext ? ' · kitas' : '')}</div>
+                    <div class="info-popup__eyebrow">Gavėjas ${index + 1}${done ? ' · pristatyta' : (isNext ? ' · kitas' : '')}${etaText(item) ? ` · ${etaText(item)}` : ''}</div>
                     <div class="info-popup__title">${escapeHtml(title)}</div>
                     <div class="info-popup__actions">
                         <a class="info-popup__btn" href="${navigationUrl(lat, lng)}" target="_blank" rel="noopener">Navigacija</a>
@@ -409,6 +509,7 @@
     function fitMapToPoints() {
         const points = getItems().map((item) => [parseFloat(item.dataset.lat), parseFloat(item.dataset.lng)]);
         if (startPoint) points.push([startPoint.lat, startPoint.lng]);
+        if (endPoint) points.push([endPoint.lat, endPoint.lng]);
         if (!points.length) return;
         if (points.length === 1) {
             map.setView(points[0], 15);
@@ -473,15 +574,58 @@
         afterListChange();
     }
 
-    function deleteStartPoint() {
-        if (!confirm('Pašalinti starto vietą?')) return;
-
+    function clearStartPoint() {
         startPoint = null;
         document.getElementById('start-point-display').hidden = true;
         document.getElementById('start-point-text').textContent = '';
         document.querySelector('.start-input-box').hidden = false;
+    }
+
+    function deleteStartPoint() {
+        if (!confirm('Pašalinti starto vietą?')) return;
+
+        clearStartPoint();
         if (gpsState === 1) resetGpsButton();
 
+        afterListChange();
+    }
+
+    // --- Maršruto pabaiga (nebūtina) ---
+
+    function applyEndPoint(point) {
+        endPoint = point;
+        document.getElementById('end-point-text').textContent = point ? point.title : '';
+        document.getElementById('end-point-nav').href = point ? navigationUrl(point.lat, point.lng) : '#';
+        document.getElementById('end-point-display').hidden = !point;
+        document.getElementById('add-end-btn').hidden = Boolean(point);
+        document.getElementById('end-input-box').hidden = true;
+    }
+
+    function openEndInput() {
+        document.getElementById('add-end-btn').hidden = true;
+        document.getElementById('end-input-box').hidden = false;
+        document.getElementById('end-input').focus();
+    }
+
+    // Nieko neįvedus laukas vėl pasislepia
+    function closeEndInputIfEmpty() {
+        if (endPoint || document.getElementById('end-input').value.trim()) return;
+        document.getElementById('end-input-box').hidden = true;
+        document.getElementById('add-end-btn').hidden = false;
+    }
+
+    function setEndPoint(title, lat, lng) {
+        const wasBuilt = isRouteCurrentlyBuilt;
+        applyEndPoint({ title, lat, lng });
+        afterListChange();
+        fitMapToPoints();
+        // Maršrutas jau sudarytas – iškart perdėliojame adresus pagal naują pabaigą
+        if (wasBuilt && pendingItems().length) createRoute();
+    }
+
+    function deleteEndPoint() {
+        if (!confirm('Pašalinti maršruto pabaigą?')) return;
+        applyEndPoint(null);
         afterListChange();
     }
 
@@ -563,13 +707,16 @@
 
     function startNewRoute() {
         if (!getItems().length) return;
-        const message = startPoint
+        // Automatiškai paimta GPS vieta galioja tik vienam maršrutui
+        const keepStart = startPoint && startPoint.title !== GPS_START_TITLE;
+        const message = keepStart
             ? 'Pradėti naują maršrutą? Visi adresai bus pašalinti, starto vieta liks.'
             : 'Pradėti naują maršrutą? Visi adresai bus pašalinti.';
         if (!confirm(message)) return;
 
         clearRouteDrawing();
         document.getElementById('address-list').textContent = '';
+        if (!keepStart) clearStartPoint();
         afterListChange();
         if (startPoint) map.setView([startPoint.lat, startPoint.lng], 13);
         showToast('Naujas maršrutas. Įveskite adresus.');
@@ -591,12 +738,13 @@
         return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
     }
 
-    function showRouteSummary(distanceMeters, timeSeconds, originLabel) {
+    // Laikas – visas maršrutas su sustojimais, „iki“ – kada apytiksliai bus baigta
+    function showRouteSummary(distanceMeters, timeSeconds, originLabel, endLabel) {
         const box = document.getElementById('route-summary');
         box.classList.remove('is-message');
         document.getElementById('route-summary-text').innerHTML =
-            `<strong>${formatDistance(distanceMeters)}</strong><span>·</span><strong>${formatDuration(timeSeconds)}</strong>`
-            + (originLabel ? `<small>nuo: ${escapeHtml(originLabel)}</small>` : '');
+            `<strong>${formatDistance(distanceMeters)}</strong><span>·</span><strong>${formatDuration(timeSeconds)}</strong><span>·</span><span>iki <b id="route-summary-finish"></b></span>`
+            + (originLabel ? `<small>nuo: ${escapeHtml(originLabel)}${endLabel ? ` → ${escapeHtml(endLabel)}` : ''}</small>` : '');
         box.hidden = false;
     }
 
@@ -625,7 +773,17 @@
         clearTimeout(routeRebuildTimer);
         removeRouteLine();
         isRouteCurrentlyBuilt = false;
+        routeSchedule = null;
         hideRouteSummary();
+    }
+
+    // Pašalina tik apskaičiuotą maršrutą – adresai, jų tvarka, startas ir pabaiga lieka
+    function hideRoute() {
+        clearRouteDrawing();
+        updateListState();
+        renderMarkers();
+        saveDataToLocalStorage();
+        if (getSheetState() !== 'list') fitMapToPoints();
     }
 
     function drawRouteOnMap(feature, shouldFit) {
@@ -646,7 +804,20 @@
         }
     }
 
-    // Sudaro maršrutą per HeiGIT Directions API: nuo routeOrigin() per visus nepristatytus adresus
+    // Pagrindinis mygtukas. Kai nurodyta pabaiga, adresai pirmiausia sudėliojami
+    // trumpiausiam keliui nuo starto iki pabaigos; be jos lieka sąrašo tvarka.
+    async function createRoute() {
+        if (!endPoint || pendingItems().length < 2) return buildFinalRoute();
+        clearTimeout(routeRebuildTimer);
+        const optimized = await optimizeRoute();
+        if (optimized !== false) return optimized;
+        const built = await buildFinalRoute();
+        if (built) showToast('Nepavyko parinkti optimalios tvarkos – maršrutas sudarytas pagal sąrašą.', 4500);
+        return built;
+    }
+
+    // Sudaro maršrutą per HeiGIT Directions API: nuo routeOrigin() per visus nepristatytus
+    // adresus iki pabaigos (jei ji nurodyta)
     async function buildFinalRoute(shouldFit = true) {
         clearTimeout(routeRebuildTimer);
         if (!pendingItems().length) return false;
@@ -667,21 +838,25 @@
             return false;
         }
 
-        const pending = pendingItems().map(itemPoint);
+        const items = pendingItems();
+        const pending = items.map(itemPoint);
         if (!pending.length) return false;
         showRouteSummaryMessage('Skaičiuojamas maršrutas…');
+        const end = endPoint;
 
         try {
             const coordinates = [[origin.lng, origin.lat], ...pending.map((point) => [point.lng, point.lat])];
+            if (end) coordinates.push([end.lng, end.lat]);
             const feature = await fetchOrsDirections(coordinates, key);
             if (requestId !== routeRequestId) return false;
 
             drawRouteOnMap(feature, shouldFit);
             isRouteCurrentlyBuilt = true;
+            routeSchedule = planSchedule(items, legDurations(feature, coordinates), Boolean(end), origin.departAt);
 
             const summary = feature.properties && feature.properties.summary;
             if (summary && Number.isFinite(summary.distance) && Number.isFinite(summary.duration)) {
-                showRouteSummary(summary.distance, summary.duration, origin.label);
+                showRouteSummary(summary.distance, routeSchedule.totalMs / 1000, origin.label, end && end.title);
             } else {
                 showRouteSummaryMessage('Maršrutas sukurtas.');
             }
@@ -699,6 +874,7 @@
             console.warn('[ORS] Maršruto klaida:', error);
             removeRouteLine();
             isRouteCurrentlyBuilt = false;
+            routeSchedule = null;
             showRouteSummaryMessage(describeOrsFailure(
                 error,
                 'Nepavyko apskaičiuoti maršruto. Patikrinkite interneto ryšį ir bandykite dar kartą.'
@@ -738,6 +914,9 @@
         });
 
         setOptimizingState(true);
+        const end = endPoint;
+        const vehicle = { id: 0, profile: ORS_PROFILE, start: [origin.lng, origin.lat] };
+        if (end) vehicle.end = [end.lng, end.lat];
 
         try {
             const response = await fetch(ORS_OPTIMIZATION_URL, {
@@ -748,7 +927,7 @@
                 },
                 body: JSON.stringify({
                     jobs,
-                    vehicles: [{ id: 0, profile: ORS_PROFILE, start: [origin.lng, origin.lat] }]
+                    vehicles: [vehicle]
                 })
             });
 
@@ -765,7 +944,7 @@
 
             // Jei sąrašas pasikeitė kol laukėme atsakymo, tvarka nebetinka
             const current = pendingItems();
-            if (current.length !== pending.length || current.some((item, i) => item !== pending[i])) {
+            if (end !== endPoint || current.length !== pending.length || current.some((item, i) => item !== pending[i])) {
                 throw new Error('Adresų sąrašas pasikeitė skaičiavimo metu. Bandykite dar kartą.');
             }
 
@@ -773,9 +952,11 @@
             setOptimizingState(false);
             await buildFinalRoute(true);
             showToast('Adresai sudėlioti optimalia tvarka');
+            return true;
         } catch (error) {
             console.warn('[ORS] Optimizavimo klaida:', error);
             showRouteSummaryMessage(describeOrsFailure(error, 'Nepavyko apskaičiuoti optimalaus maršruto.'));
+            return false;
         } finally {
             setOptimizingState(false);
         }
@@ -822,9 +1003,11 @@
         let targets = pendingItems().map(itemPoint);
         if (!targets.length) return;
 
+        // Pabaiga – paskutinis taškas; jei visi taškai netelpa, atidaroma tik pirma dalis
+        if (endPoint) targets.push(endPoint);
         if (targets.length > MAX_GOOGLE_WAYPOINTS + 1) {
             targets = targets.slice(0, MAX_GOOGLE_WAYPOINTS + 1);
-            showToast(`Google Maps priima iki ${MAX_GOOGLE_WAYPOINTS + 1} adresų – atidaromi pirmieji ${targets.length}.`, 4500);
+            showToast(`Google Maps priima iki ${MAX_GOOGLE_WAYPOINTS + 1} taškų – atidaromi pirmieji ${targets.length}.`, 4500);
         }
 
         const destination = targets[targets.length - 1];
@@ -851,6 +1034,7 @@
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
                 startPoint,
+                endPoint,
                 deliveryAddresses: items,
                 routeBuilt: isRouteCurrentlyBuilt
             }));
@@ -877,6 +1061,12 @@
                 document.querySelector('.start-input-box').hidden = true;
             }
 
+            const endLat = data.endPoint ? toFiniteNumber(data.endPoint.lat) : null;
+            const endLng = data.endPoint ? toFiniteNumber(data.endPoint.lng) : null;
+            if (endLat !== null && endLng !== null) {
+                applyEndPoint({ title: String(data.endPoint.title || 'Pabaiga'), lat: endLat, lng: endLng });
+            }
+
             const listContainer = document.getElementById('address-list');
             (Array.isArray(data.deliveryAddresses) ? data.deliveryAddresses : []).forEach((addr) => {
                 const lat = addr ? toFiniteNumber(addr.lat) : null;
@@ -889,7 +1079,7 @@
 
         updateListState();
         renderMarkers();
-        if (startPoint || getItems().length) fitMapToPoints();
+        if (startPoint || endPoint || getItems().length) fitMapToPoints();
 
         if (data && data.routeBuilt && pendingItems().length && getOrsKey()) {
             buildFinalRoute(false);
@@ -1199,7 +1389,7 @@
                 'Authorization': key,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ coordinates, instructions: false })
+            body: JSON.stringify({ coordinates, instructions: true })
         });
 
         if (!response.ok) throw new Error(await describeOrsError(response));
@@ -1211,10 +1401,16 @@
         }
         return feature;
     }
+    // Paieškos laukai: 'start', 'end' arba 'delivery'
+    function searchField(type) {
+        if (type === 'start') return { input: 'start-input', box: 'start-suggestions' };
+        if (type === 'end') return { input: 'end-input', box: 'end-suggestions' };
+        return { input: 'address-input', box: 'suggestions' };
+    }
+
     function debounceSearch(value, type) {
         clearTimeout(searchTimeout);
-        const boxId = type === 'start' ? 'start-suggestions' : 'suggestions';
-        const suggestionsBox = document.getElementById(boxId);
+        const suggestionsBox = document.getElementById(searchField(type).box);
         const query = value.trim();
 
         if (query.length < 3) {
@@ -1905,13 +2101,16 @@
             // mousedown vietoje click: įvesties laukas nepraranda fokuso telefone
             div.addEventListener('mousedown', (event) => event.preventDefault());
             div.addEventListener('click', () => {
-                const input = document.getElementById(type === 'start' ? 'start-input' : 'address-input');
+                const input = document.getElementById(searchField(type).input);
                 hideSuggestions();
                 input.value = '';
 
                 if (type === 'start') {
                     setStartPoint(item.label, item.lat, item.lng);
                     document.getElementById('address-input').focus();
+                } else if (type === 'end') {
+                    input.blur();
+                    setEndPoint(item.label, item.lat, item.lng);
                 } else {
                     const result = addAddressToList(item.label, item.lat, item.lng);
                     if (result === 'added') showToast(`Pridėta: ${item.label}`, 1800);
@@ -1927,7 +2126,7 @@
     }
 
     async function fetchSuggestions(query, type) {
-        const suggestionsBox = document.getElementById(type === 'start' ? 'start-suggestions' : 'suggestions');
+        const suggestionsBox = document.getElementById(searchField(type).box);
         if (!suggestionsBox) return;
 
         // Atšaukiame ankstesnę užklausą, kad pasenęs atsakymas neperrašytų naujo
@@ -1992,6 +2191,9 @@
 
     document.getElementById('start-input')
         .addEventListener('keydown', (event) => handleSuggestionKeys(event, 'start-suggestions'));
+    document.getElementById('end-input')
+        .addEventListener('keydown', (event) => handleSuggestionKeys(event, 'end-suggestions'));
+    document.getElementById('end-input').addEventListener('blur', closeEndInputIfEmpty);
     document.getElementById('address-input')
         .addEventListener('keydown', (event) => handleSuggestionKeys(event, 'suggestions'));
 

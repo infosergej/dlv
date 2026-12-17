@@ -15,10 +15,10 @@
     <link rel="manifest" href="manifest.json" />
 
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="style.css?v=24">
+    <link rel="stylesheet" href="style.css?v=27">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js" defer></script>
-    <script src="script.js?v=24" defer></script>
+    <script src="script.js?v=27" defer></script>
 
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -32,6 +32,7 @@
         <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.4" /><circle cx="15" cy="6" r="1.4" /><circle cx="9" cy="12" r="1.4" /><circle cx="15" cy="12" r="1.4" /><circle cx="9" cy="18" r="1.4" /><circle cx="15" cy="18" r="1.4" /></g></symbol>
         <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V5.5A1.5 1.5 0 0 1 11 4h2a1.5 1.5 0 0 1 1.5 1.5V7" /><path d="M6.5 7 7.4 19a2 2 0 0 0 2 1.9h5.2a2 2 0 0 0 2-1.9L17.5 7" /><path d="M10.5 11v6M13.5 11v6" /></symbol>
         <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></symbol>
+        <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4.5h11.5l-2.3 4 2.3 4H6" /></symbol>
         <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 6.5" /></symbol>
         <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2.2" /><circle cx="18" cy="5" r="2.2" /><path d="M8.2 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.8" /></symbol>
         <symbol id="i-nav" viewBox="0 0 24 24"><path d="m3.5 11 18-7.5-7.5 18-2.3-8.2-8.2-2.3Z" /></symbol>
@@ -92,6 +93,7 @@
                     <span class="next-stop__label">Kitas adresas</span>
                     <span id="next-stop-title" class="next-stop__title"></span>
                 </span>
+                <span id="next-stop-eta" class="next-stop__eta" title="Apytikslis atvykimo laikas"></span>
             </button>
             <div class="next-stop__actions">
                 <button type="button" class="btn btn--primary" onclick="navigateToNext()">
@@ -109,6 +111,10 @@
             <section class="block">
                 <div class="section-label">
                     <span>Startas</span>
+                    <button type="button" id="add-end-btn" class="link-btn" onclick="openEndInput()">
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-flag"></use></svg>
+                        Pridėti pabaigą
+                    </button>
                 </div>
                 <div class="search-container start-input-box">
                     <svg class="search-icon" aria-hidden="true"><use href="#i-pin"></use></svg>
@@ -123,6 +129,22 @@
                     </button>
                 </div>
                 <p id="start-hint" class="start-hint" hidden>Startas nenurodytas – kuriant maršrutą vieną kartą bus paimta jūsų GPS vieta.</p>
+                <div id="end-input-box" class="search-container end-input-box" hidden>
+                    <svg class="search-icon" aria-hidden="true"><use href="#i-flag"></use></svg>
+                    <input type="text" id="end-input" class="search-input" placeholder="Kur baigti maršrutą?" aria-label="Maršruto pabaiga" autocomplete="off" enterkeyhint="go" oninput="debounceSearch(this.value, 'end')">
+                    <div id="end-suggestions" class="suggestions-box" role="listbox" aria-label="Pabaigos vietos pasiūlymai"></div>
+                </div>
+                <div id="end-point-display" class="start-point end-point" hidden>
+                    <span class="start-point__badge" aria-hidden="true"><svg class="icon icon-sm"><use href="#i-flag"></use></svg></span>
+                    <span id="end-point-text" class="start-point__text"></span>
+                    <span id="end-point-eta" class="end-point__eta" title="Apytikslis atvykimo laikas"></span>
+                    <a id="end-point-nav" class="icon-btn" href="#" target="_blank" rel="noopener" title="Važiuoti į pabaigą" aria-label="Važiuoti į pabaigą">
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-nav"></use></svg>
+                    </a>
+                    <button class="icon-btn icon-btn--danger" type="button" onclick="deleteEndPoint()" title="Pašalinti maršruto pabaigą" aria-label="Pašalinti maršruto pabaigą">
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#i-close"></use></svg>
+                    </button>
+                </div>
             </section>
 
             <section class="block block--list">
@@ -145,6 +167,10 @@
         <footer class="btn-container">
             <div id="route-summary" class="route-summary" role="status" aria-live="polite" hidden>
                 <span id="route-summary-text"></span>
+                <button type="button" id="hide-route-btn" class="link-btn" onclick="hideRoute()" title="Pašalinti maršruto liniją, adresai lieka">
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#i-close"></use></svg>
+                    Slėpti maršrutą
+                </button>
             </div>
             <div class="action-row">
                 <button id="optimize-btn" class="btn btn--secondary" type="button" onclick="optimizeRoute()" title="Sudėlioti nepristatytus adresus optimalia tvarka" hidden>
@@ -155,7 +181,7 @@
                     <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
                     <span class="btn-text">Google Maps</span>
                 </button>
-                <button id="route-btn" class="btn btn--primary" type="button" onclick="buildFinalRoute()" disabled>
+                <button id="route-btn" class="btn btn--primary" type="button" onclick="createRoute()" disabled>
                     <svg class="icon" aria-hidden="true"><use href="#i-route"></use></svg>
                     <span class="btn-text">Sukurti maršrutą</span>
                 </button>
@@ -210,7 +236,7 @@
             <input id="ors-key-input" class="search-input dialog-input" type="password" autocomplete="off" spellcheck="false" placeholder="Įklijuokite raktą…">
 
             <p class="dialog-hint">Raktas saugomas tik šioje naršyklėje (localStorage). Jis siunčiamas tik į api.heigit.org.</p>
-            <p class="dialog-hint dialog-version">Programos versija: 24 · <span id="screen-diag"></span></p>
+            <p class="dialog-hint dialog-version">Programos versija: 27 · <span id="screen-diag"></span></p>
             <p id="settings-status" class="dialog-status is-error" role="status" aria-live="polite" hidden></p>
 
             <div class="dialog-actions">

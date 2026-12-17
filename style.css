@@ -424,6 +424,25 @@ body.sidebar-hidden #sidebar {
     min-width: 0;
 }
 
+.next-stop__eta,
+.end-point__eta {
+    flex-shrink: 0;
+    margin-left: auto;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.next-stop__eta {
+    color: var(--next);
+    font-size: 18px;
+}
+
+.end-point__eta { font-size: 14px; }
+
+.next-stop__eta:empty,
+.end-point__eta:empty { display: none; }
+
 .next-stop__label {
     color: var(--next);
     font-size: 11.5px;
@@ -619,6 +638,9 @@ body.sidebar-hidden #sidebar {
     white-space: nowrap;
     text-overflow: ellipsis;
 }
+
+.end-input-box,
+.end-point { margin-top: 8px; }
 
 .start-hint {
     margin: 8px 2px 0;
@@ -825,6 +847,10 @@ body.sidebar-hidden #sidebar {
 }
 
 .route-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
     margin-bottom: 10px;
     color: var(--text);
     font-size: 15px;
@@ -832,12 +858,18 @@ body.sidebar-hidden #sidebar {
 }
 
 #route-summary-text {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    justify-content: center;
+    justify-content: flex-start;
     gap: 0 8px;
 }
+
+#hide-route-btn { flex-shrink: 0; }
+.route-summary.is-message #hide-route-btn { display: none; }
+.route-summary.is-message #route-summary-text { justify-content: center; }
 
 #route-summary-text span { color: var(--muted-2); }
 
@@ -1158,6 +1190,14 @@ body.is-busy .next-stop {
     background: #1b1d1a;
     color: #ffffff;
 }
+
+/* Maršruto pabaiga */
+.end-marker {
+    background: #1b1d1a;
+    color: #ffffff;
+}
+
+.end-marker .icon { width: 15px; height: 15px; }
 
 .driver-marker { background: var(--driver); }
 .driver-marker .icon { width: 17px; height: 17px; }
