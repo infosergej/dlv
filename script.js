@@ -1109,6 +1109,8 @@
     }
 
     function setSheetState(state) {
+        // Suskleidus turi matytis antraštė, o ne sąrašo vidurys
+        if (state === 'map') document.getElementById('sidebar').scrollTop = 0;
         document.body.classList.toggle('sidebar-hidden', state === 'map');
         document.body.classList.toggle('map-hidden', state === 'list');
 
@@ -1145,7 +1147,7 @@
     (() => {
         const head = document.querySelector('.panel-head');
         const mapElement = document.getElementById('map');
-        const isPhone = () => window.matchMedia('(max-width: 768px)').matches;
+        const isPhone = () => window.matchMedia('(max-width: 559px), (max-width: 768px) and (min-height: 501px)').matches;
 
         // Saugi apatinė zona (iPhone „Home“ juosta) pikseliais
         const safeProbe = document.createElement('div');
