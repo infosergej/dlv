@@ -95,6 +95,9 @@
     const PLACE_SEPARATOR = ' · ';   // „Pavadinimas · adresas“
     const GPS_START_TITLE = 'Mano vieta (GPS)';
     const STOP_MS = 5 * 60 * 1000;   // Vidutinis sustojimas viename adrese – 5 min.
+    const ORS_TIMEOUT_MS = 15000;    // Silpnas ryšys neturi laikyti užklausos amžinai
+    const ROUTE_RETRY_MS = 30000;
+    let routeRetryTimer = null;      // Veikia, kol maršrutas laukia ryšio
     let routeSchedule = null;        // Apytiksliai atvykimo laikai, žr. planSchedule()
     let isRouteCurrentlyBuilt = false;
     let gpsState = 0;              // 0 – išjungta, 1 – vieta nustatyta, 2 – LIVE sekimas
@@ -403,7 +406,7 @@
     }
 
     // Atvykimas = išvykimas + važiavimas + po 5 min. kiekviename ankstesniame adrese
-    function planSchedule(items, legs, hasEnd, departAt) {
+    function planSchedule(items, legs, end, departAt) {
         const now = Date.now();
         const firstLeg = legs[0] * 1000;
         const departure = departAt && departAt <= now && departAt + firstLeg >= now ? departAt : now;
@@ -415,9 +418,21 @@
             arrivals.set(item, time);
             time += STOP_MS;
         });
-        if (hasEnd) time += legs[items.length] * 1000;
+        if (end) time += legs[items.length] * 1000;
 
-        return { arrivals, hasEnd, finishAt: time, firstAt: departure + firstLeg, totalMs: time - departure };
+        return { items, legs, end, arrivals, finishAt: time, firstAt: departure + firstLeg, totalMs: time - departure };
+    }
+
+    // Be ryšio: jei tik pristatyti pirmieji adresai, likusių laikai perskaičiuojami
+    // iš jau turimų atkarpų. Pakeitus tvarką ar adresus laikų nerodome – jie būtų neteisingi.
+    function replanOffline(items, end, departAt) {
+        const plan = routeSchedule;
+        if (!plan) return null;
+        const skipped = plan.items.length - items.length;
+        const sameRoute = skipped >= 0 && plan.end === end
+            && items.every((item, index) => item === plan.items[index + skipped]);
+        if (!sameRoute) return null;
+        return skipped ? planSchedule(items, plan.legs.slice(skipped), end, departAt) : plan;
     }
 
     // Vėluojant visi laikai pasislenka: kitas adresas negali būti praeityje
@@ -446,7 +461,7 @@
         document.getElementById('next-stop-eta').textContent = next ? etaText(next) : '';
 
         const finish = routeSchedule ? formatClock(routeSchedule.finishAt + scheduleDelay()) : '';
-        document.getElementById('end-point-eta').textContent = finish && routeSchedule.hasEnd ? `≈ ${finish}` : '';
+        document.getElementById('end-point-eta').textContent = finish && routeSchedule.end ? `≈ ${finish}` : '';
         const summaryFinish = document.getElementById('route-summary-finish');
         if (summaryFinish) summaryFinish.textContent = finish;
     }
@@ -545,6 +560,28 @@
         }
         saveDataToLocalStorage();
     }
+
+    // Dingus ryšiui bandome vėl: kas 30 s, atsiradus internetui ir grįžus į programą
+    function waitForConnection() {
+        if (routeRetryTimer === null) routeRetryTimer = setInterval(retryRoute, ROUTE_RETRY_MS);
+    }
+
+    function stopWaitingForConnection() {
+        clearInterval(routeRetryTimer);
+        routeRetryTimer = null;
+    }
+
+    function retryRoute() {
+        if (routeRetryTimer === null || document.hidden || isOptimizing) return;
+        if (!pendingItems().length || !getOrsKey()) {
+            stopWaitingForConnection();
+            return;
+        }
+        buildFinalRoute(false);
+    }
+
+    window.addEventListener('online', retryRoute);
+    document.addEventListener('visibilitychange', retryRoute);
 
     function scheduleRouteRebuild() {
         clearTimeout(routeRebuildTimer);
@@ -717,8 +754,8 @@
 
     function startNewRoute() {
         if (!getItems().length) return;
-        // Automatiškai paimta GPS vieta galioja tik vienam maršrutui
-        const keepStart = startPoint && startPoint.title !== GPS_START_TITLE;
+        // GPS vieta (automatinė ar paimta mygtuku) galioja tik vienam maršrutui
+        const keepStart = startPoint && ![GPS_START_TITLE, 'Mano vieta'].includes(startPoint.title);
         const message = keepStart
             ? 'Pradėti naują maršrutą? Visi adresai bus pašalinti, starto vieta liks.'
             : 'Pradėti naują maršrutą? Visi adresai bus pašalinti.';
@@ -726,7 +763,10 @@
 
         clearRouteDrawing();
         document.getElementById('address-list').textContent = '';
-        if (!keepStart) clearStartPoint();
+        if (!keepStart) {
+            clearStartPoint();
+            if (gpsState === 1) resetGpsButton();
+        }
         afterListChange();
         if (startPoint) map.setView([startPoint.lat, startPoint.lng], 13);
         showToast('Naujas maršrutas. Įveskite adresus.');
@@ -781,6 +821,7 @@
     function clearRouteDrawing() {
         routeRequestId++;
         clearTimeout(routeRebuildTimer);
+        stopWaitingForConnection();
         removeRouteLine();
         isRouteCurrentlyBuilt = false;
         routeSchedule = null;
@@ -844,6 +885,7 @@
         const origin = await resolveRouteOrigin();
         if (requestId !== routeRequestId) return false;
         if (!origin) {
+            stopWaitingForConnection();
             showRouteSummaryMessage('Nepavyko nustatyti vietos. Leiskite naudoti GPS arba nurodykite startą.');
             return false;
         }
@@ -851,7 +893,8 @@
         const items = pendingItems();
         const pending = items.map(itemPoint);
         if (!pending.length) return false;
-        showRouteSummaryMessage('Skaičiuojamas maršrutas…');
+        // Tyliai kartojant pranešimas apie ryšį lieka vietoje
+        if (routeRetryTimer === null) showRouteSummaryMessage('Skaičiuojamas maršrutas…');
         const end = endPoint;
 
         try {
@@ -861,8 +904,9 @@
             if (requestId !== routeRequestId) return false;
 
             drawRouteOnMap(feature, shouldFit);
+            stopWaitingForConnection();
             isRouteCurrentlyBuilt = true;
-            routeSchedule = planSchedule(items, legDurations(feature, coordinates), Boolean(end), origin.departAt);
+            routeSchedule = planSchedule(items, legDurations(feature, coordinates), end, origin.departAt);
 
             const summary = feature.properties && feature.properties.summary;
             if (summary && Number.isFinite(summary.distance) && Number.isFinite(summary.duration)) {
@@ -882,6 +926,21 @@
         } catch (error) {
             if (requestId !== routeRequestId) return false;
             console.warn('[ORS] Maršruto klaida:', error);
+
+            // Dingo ryšys – ankstesnis maršrutas lieka, atnaujinsime vėliau
+            if (isTemporaryFailure(error) && (isRouteCurrentlyBuilt || routeRetryTimer !== null)) {
+                waitForConnection();
+                if (isRouteCurrentlyBuilt) routeSchedule = replanOffline(items, end, origin.departAt);
+                showRouteSummaryMessage(isRouteCurrentlyBuilt
+                    ? 'Nėra ryšio – rodomas ankstesnis maršrutas. Atnaujinsime automatiškai.'
+                    : 'Nėra ryšio – maršrutas bus sudarytas, kai atsiras internetas.');
+                updateListState();
+                renderMarkers();
+                saveDataToLocalStorage();
+                return false;
+            }
+
+            stopWaitingForConnection();
             removeRouteLine();
             isRouteCurrentlyBuilt = false;
             routeSchedule = null;
@@ -929,21 +988,7 @@
         if (end) vehicle.end = [end.lng, end.lat];
 
         try {
-            const response = await fetch(ORS_OPTIMIZATION_URL, {
-                method: 'POST',
-                headers: {
-                    'Authorization': key,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    jobs,
-                    vehicles: [vehicle]
-                })
-            });
-
-            if (!response.ok) throw new Error(await describeOrsError(response));
-
-            const data = await response.json();
+            const data = await fetchOrs(ORS_OPTIMIZATION_URL, key, { jobs, vehicles: [vehicle] });
             if (!data || data.code !== 0) throw new Error('HeiGIT negalėjo suplanuoti optimalaus maršruto.');
 
             const route = Array.isArray(data.routes) ? data.routes[0] : null;
@@ -1046,7 +1091,7 @@
                 startPoint,
                 endPoint,
                 deliveryAddresses: items,
-                routeBuilt: isRouteCurrentlyBuilt
+                routeBuilt: isRouteCurrentlyBuilt || routeRetryTimer !== null
             }));
         } catch (error) {
             console.warn('Nepavyko išsaugoti maršruto:', error);
@@ -1092,6 +1137,8 @@
         if (startPoint || endPoint || getItems().length) fitMapToPoints();
 
         if (data && data.routeBuilt && pendingItems().length && getOrsKey()) {
+            waitForConnection(); // jei ryšio nėra, maršrutas atsiras vėliau
+            showRouteSummaryMessage('Skaičiuojamas maršrutas…');
             buildFinalRoute(false);
         }
     }
@@ -1365,6 +1412,45 @@
         status.textContent = 'Raktas pašalintas.';
     }
 
+    // Užklausa su laiko riba; laikinos klaidos (ryšys, limitas, serveris) pažymimos
+    async function fetchOrs(url, key, body) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), ORS_TIMEOUT_MS);
+        try {
+            const response = await fetch(url, {
+                method: 'POST',
+                signal: controller.signal,
+                headers: {
+                    'Authorization': key,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(body)
+            });
+            if (!response.ok) {
+                const error = new Error(await describeOrsError(response));
+                error.temporary = response.status === 429 || response.status >= 500;
+                throw error;
+            }
+            return await response.json();
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
+            const timeout = new Error('HeiGIT neatsako. Patikrinkite interneto ryšį.');
+            timeout.temporary = true;
+            throw timeout;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    function isNetworkError(error) {
+        const message = error && typeof error.message === 'string' ? error.message : '';
+        return /failed to fetch|network ?error|load failed|network request failed|network connection|offline/i.test(message);
+    }
+
+    function isTemporaryFailure(error) {
+        return Boolean(error && error.temporary) || isNetworkError(error);
+    }
+
     async function describeOrsError(response) {
         let detail = '';
         try {
@@ -1385,28 +1471,17 @@
     // Tinklo / CORS klaidos neturi rodyti angl. „Failed to fetch“
     function describeOrsFailure(error, fallback) {
         const message = error && typeof error.message === 'string' ? error.message : '';
-        const isNetwork = (error && error.name === 'TypeError')
-            || /failed to fetch|network ?error|load failed|network request failed/i.test(message);
-
-        if (isNetwork) {
+        if (isNetworkError(error) || (error && error.name === 'TypeError')) {
             return 'Nepavyko susisiekti su HeiGIT. Patikrinkite interneto ryšį ir API raktą nustatymuose.';
         }
         return message || fallback;
     }
 
     async function fetchOrsDirections(coordinates, key) {
-        const response = await fetch(`${ORS_DIRECTIONS_URL}/${ORS_PROFILE}/geojson`, {
-            method: 'POST',
-            headers: {
-                'Authorization': key,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ coordinates, instructions: true })
+        const data = await fetchOrs(`${ORS_DIRECTIONS_URL}/${ORS_PROFILE}/geojson`, key, {
+            coordinates,
+            instructions: true
         });
-
-        if (!response.ok) throw new Error(await describeOrsError(response));
-
-        const data = await response.json();
         const feature = data && Array.isArray(data.features) ? data.features[0] : null;
         if (!feature || !feature.geometry || !Array.isArray(feature.geometry.coordinates)) {
             throw new Error('HeiGIT negrąžino maršruto geometrijos.');

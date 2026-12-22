@@ -1,13 +1,16 @@
 // Maršruto planavimo sistemos Service Worker
 // Strategijos:
-//  - programos apvalkalas (HTML/CSS/JS) -> tinklas pirmiausia, kai nėra tinklo - talpykla
-//    (kad po atnaujinimo HTML ir script.js visada būtų tos pačios versijos)
+//  - HTML -> tinklas pirmiausia, bet ne ilgiau kaip 2,5 s; tada - talpykla
+//  - CSS/JS su ?v=N -> talpykla pirmiausia (turinys keičiasi tik kartu su N,
+//    todėl HTML ir script.js visada būna tos pačios versijos)
 //  - CDN bibliotekos -> stale-while-revalidate
 //  - žemėlapio plytelės -> talpykla pirmiausia (ribotas kiekis)
-const CACHE_VERSION = 'v30';
+const CACHE_VERSION = 'v31';
 const SHELL_CACHE = `marsrutas-shell-${CACHE_VERSION}`;
-const RUNTIME_CACHE = `marsrutas-runtime-${CACHE_VERSION}`;
-const TILE_CACHE = `marsrutas-tiles-${CACHE_VERSION}`;
+// Bibliotekos ir žemėlapis nepriklauso nuo programos versijos – po atnaujinimo lieka
+const RUNTIME_CACHE = 'marsrutas-runtime';
+const TILE_CACHE = 'marsrutas-tiles';
+const NETWORK_WAIT_MS = 2500;
 
 const SHELL_ASSETS = [
   './',
@@ -23,7 +26,10 @@ const SHELL_ASSETS = [
   './apple-touch-icon.png'
 ];
 
-// Kiekvienas failas cache'inamas atskirai: vienas nepavykęs neturi sugriauti viso įdiegimo
+// Be šių failų programa neatsidarys: jei nepavyko atsisiųsti, lieka ankstesnė versija
+const REQUIRED_ASSETS = ['./index.html', './style.css', './script.js'];
+
+// Kiti failai cache'inami atskirai: vienas nepavykęs neturi sugriauti viso įdiegimo
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
@@ -31,6 +37,7 @@ self.addEventListener('install', (event) => {
       try {
         await cache.add(new Request(asset, { cache: 'reload' }));
       } catch (error) {
+        if (REQUIRED_ASSETS.includes(asset)) throw error;
         console.warn('[SW] Nepavyko įtraukti į talpyklą:', asset, error);
       }
     }));
@@ -65,18 +72,30 @@ async function trimCache(cacheName, maxEntries) {
   await Promise.all(keys.slice(0, keys.length - maxEntries).map((key) => cache.delete(key)));
 }
 
-async function networkFirstNavigation(request) {
-  try {
-    const response = await fetch(request);
+// Tinklas pirmiausia, bet silpnas ryšys nelaiko tuščio ekrano: po NETWORK_WAIT_MS
+// atiduodama talpyklos kopija, o atsakymas atsisiunčiamas fone kitam kartui
+async function networkFirst(event, cacheKey, findCached) {
+  const network = fetch(event.request).then(async (response) => {
     // Klaidų puslapių (404/500) nesaugome vietoj veikiančios programos
     if (response.ok) {
       const cache = await caches.open(SHELL_CACHE);
-      cache.put('./index.html', response.clone());
+      await cache.put(cacheKey, response.clone());
     }
     return response;
+  });
+  event.waitUntil(network.catch(() => {}));
+
+  const timeout = new Promise((resolve) => setTimeout(resolve, NETWORK_WAIT_MS, null));
+  const quick = await Promise.race([network.catch(() => null), timeout]);
+  if (quick) return quick;
+
+  return (await findCached()) || network;
+}
+
+async function handleNavigation(event) {
+  try {
+    return await networkFirst(event, './index.html', () => caches.match('./index.html'));
   } catch (error) {
-    const cached = await caches.match('./index.html');
-    if (cached) return cached;
     return new Response('Programa nepasiekiama be interneto ryšio.', {
       status: 503,
       headers: { 'Content-Type': 'text/plain; charset=utf-8' }
@@ -84,18 +103,16 @@ async function networkFirstNavigation(request) {
   }
 }
 
-async function networkFirst(request, cacheName) {
+async function handleAppFile(event, url) {
+  if (url.searchParams.has('v')) {
+    const exact = await (await caches.open(SHELL_CACHE)).match(event.request);
+    if (exact) return exact;
+  }
   try {
-    const response = await fetch(request);
-    if (response && response.ok) {
-      const cache = await caches.open(cacheName);
-      cache.put(request, response.clone());
-    }
-    return response;
-  } catch (error) {
     // ?v=… versija nesvarbi, kai nėra ryšio – tinka bet kuri išsaugota kopija
-    const cached = await caches.match(request, { ignoreSearch: true });
-    return cached || Response.error();
+    return await networkFirst(event, event.request, () => caches.match(event.request, { ignoreSearch: true }));
+  } catch (error) {
+    return Response.error();
   }
 }
 
@@ -135,7 +152,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
 
   if (request.mode === 'navigate') {
-    event.respondWith(networkFirstNavigation(request));
+    event.respondWith(handleNavigation(event));
     return;
   }
 
@@ -146,9 +163,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Programos failai: visada naujausia versija, be tinklo - iš talpyklos
+  // Programos failai
   if (url.origin === self.location.origin) {
-    event.respondWith(networkFirst(request, SHELL_CACHE));
+    event.respondWith(handleAppFile(event, url));
     return;
   }
 
